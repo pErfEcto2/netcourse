@@ -1,0 +1,43 @@
+# netcourse lab node image.
+# One image, many roles: any lab node can be a client, a router, a firewall,
+# a DNS server, a web server or a proxy. Built once, then every lab runs offline.
+FROM debian:trixie-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV LANG=C.UTF-8
+
+# tshark asks whether non-root users may capture. Answer it before install so the
+# build never blocks on debconf.
+RUN echo "wireshark-common wireshark-common/install-setuid boolean true" | debconf-set-selections
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      iproute2 iputils-ping iputils-tracepath traceroute \
+      nftables iptables conntrack ipset \
+      tcpdump tshark \
+      bind9-dnsutils bind9-host \
+      curl wget ca-certificates openssl \
+      netcat-openbsd socat ncat nmap \
+      iperf3 mtr-tiny ethtool lsof strace \
+      procps psmisc less nano vim-tiny file \
+      jq python3-minimal bash coreutils \
+      wireguard-tools \
+      unbound bind9 dnsmasq-base \
+      nginx haproxy \
+      isc-dhcp-client \
+    && rm -rf /var/lib/apt/lists/*
+
+# The learner lands here. /lab is bind-mounted per run and holds scratch files.
+RUN mkdir -p /lab
+WORKDIR /lab
+
+# A prompt that always says which node you are on, so a shell in the wrong
+# container is obvious rather than confusing.
+RUN printf '%s\n' \
+    'PS1="[\[\e[1;36m\]${NC_NODE:-node}\[\e[0m\]]\w\$ "' \
+    'alias ll="ls -la"' \
+    'export PAGER=less' \
+    > /etc/profile.d/netcourse.sh \
+ && cp /etc/profile.d/netcourse.sh /root/.bashrc
+
+# Nothing should ever start on its own. The topology engine decides what runs.
+CMD ["sleep", "infinity"]

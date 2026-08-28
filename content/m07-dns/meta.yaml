@@ -1,0 +1,8 @@
+id: m07
+title: The DNS resolution path
+order: 7
+hours: 2.0
+deps: [m01]
+outcome: >-
+  Localise any name resolution failure to one of four places: the client stub,
+  the cache, the recursive resolver or the authoritative server.

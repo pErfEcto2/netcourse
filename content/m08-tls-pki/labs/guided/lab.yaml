@@ -1,0 +1,113 @@
+id: m08.lab.guided
+kind: guided
+title: From self-signed to trusted
+difficulty: 2
+timebox_s: 2400
+entry: h1
+tags: [tls, pki, openssl, nginx]
+seed_vars:
+  octet: octet
+  port: "port:8000-8999"
+  host: "choice:shop|wiki|vault|forge|relay"
+prompt: |
+  Two nodes on one segment.
+
+      h1 --------- web
+      10.{{octet}}.1.10   10.{{octet}}.1.20
+
+  nginx on web already serves HTTPS on port {{port}} for the name
+  {{host}}.lab.internal. Both nodes resolve that name from /etc/hosts. The
+  certificate it serves was made in a hurry and no client trusts it.
+
+  Useful paths on web:
+    /lab/nginx.conf          the config nginx is running
+    /lab/srv/fullchain.crt   the certificate chain nginx serves
+    /lab/srv/server.key      the matching private key
+    /lab/restart-nginx.sh    stops nginx, starts it again, waits for port {{port}}
+
+  Work through it one step at a time.
+
+  Step 1. From h1, look at the failure before you change anything.
+
+      openssl s_client -connect 10.{{octet}}.1.20:{{port}} \
+        -servername {{host}}.lab.internal -brief </dev/null
+      curl https://{{host}}.lab.internal:{{port}}/
+
+    Write down the verify return code and what curl says.
+
+  Step 2. On web, build a private root CA in /lab/ca. The key goes in
+    /lab/ca/root.key and the certificate in /lab/ca/root.crt. Its extensions must
+    say it is allowed to sign other certificates.
+
+  Step 3. Still on web, issue a leaf for {{host}}.lab.internal signed by that
+    root. It needs a subjectAltName carrying the DNS name. Put the signed
+    certificate at /lab/srv/fullchain.crt and its key at /lab/srv/server.key,
+    then run /lab/restart-nginx.sh.
+
+  Step 4. On h1, install the root into the system trust store so that
+
+      curl https://{{host}}.lab.internal:{{port}}/
+
+    returns 200 with no -k and no --cacert. Trust the root, not the leaf.
+steps:
+  - {id: ca,    title: "a root CA exists at /lab/ca/root.crt and may sign"}
+  - {id: serve, title: "web serves a certificate on port {{port}} for the name"}
+  - {id: leaf,  title: "the served certificate chains to your root"}
+  - {id: trust, title: "h1 trusts the root, so plain curl returns 200"}
+hints:
+  - "A client asks four questions of a certificate: does it chain to something I already trust, does the name match, is it inside its validity window, and is it allowed to be used this way. Find which one is failing now, then make it pass without weakening the other three."
+  - "The tools are `openssl req -x509` for the root, `openssl req -new` plus `openssl x509 -req -CA -CAkey -extfile` for the leaf, and `update-ca-certificates` on the client. The extensions you need are basicConstraints, keyUsage, extendedKeyUsage and subjectAltName."
+  - "Root: openssl req -x509 -newkey rsa:2048 -noenc -keyout /lab/ca/root.key -out /lab/ca/root.crt -days 3650 -subj '/CN=...' -addext 'basicConstraints=critical,CA:TRUE'. Leaf: write an ext file containing subjectAltName=DNS:{{host}}.lab.internal, then sign the CSR with -extfile. Client: copy the root to /usr/local/share/ca-certificates/ with a .crt name and rebuild the bundle."
+solution: |
+  On web, build the CA:
+
+    mkdir -p /lab/ca && cd /lab/ca
+    openssl req -x509 -newkey rsa:2048 -noenc -keyout root.key -out root.crt \
+      -days 3650 -subj "/CN=Lab Root CA/O=netcourse" \
+      -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+      -addext "keyUsage=critical,keyCertSign,cRLSign"
+
+  Issue the leaf. The extension file is what puts the SAN in the certificate,
+  because extensions in a CSR are not copied unless you ask for them:
+
+    openssl req -new -newkey rsa:2048 -noenc \
+      -keyout /lab/srv/server.key -out leaf.csr \
+      -subj "/CN={{host}}.lab.internal"
+
+    cat > leaf.ext <<'EXT'
+    basicConstraints = critical, CA:FALSE
+    keyUsage         = critical, digitalSignature, keyEncipherment
+    extendedKeyUsage = serverAuth
+    subjectAltName   = DNS:{{host}}.lab.internal
+    EXT
+
+    openssl x509 -req -in leaf.csr -CA root.crt -CAkey root.key -CAcreateserial \
+      -days 397 -extfile leaf.ext -out /lab/srv/fullchain.crt
+
+    /lab/restart-nginx.sh
+
+  Check it from h1 before touching the trust store:
+
+    openssl s_client -connect 10.{{octet}}.1.20:{{port}} \
+      -servername {{host}}.lab.internal -CAfile /lab/ca/root.crt -brief </dev/null
+
+  That says Verification: OK while curl still refuses, because curl reads the
+  system bundle and not /lab/ca/root.crt. Fix that on h1:
+
+    cp /lab/ca/root.crt /usr/local/share/ca-certificates/lab-root.crt
+    update-ca-certificates
+    curl https://{{host}}.lab.internal:{{port}}/
+
+  The file has to end in .crt or update-ca-certificates ignores it.
+explain: |
+  The first failure was a self-signed certificate: the chain stopped at the
+  certificate itself, so there was nothing to trust it with. Two repairs make that
+  error disappear and only one of them is right. Adding the leaf to the trust
+  store works today and breaks the next time that one service rotates its key,
+  because every client has to be visited again. Adding the root works for every
+  certificate that root will ever sign.
+
+  The subjectAltName is the part people leave out. OpenSSL still falls back to the
+  Common Name when a certificate carries no SAN at all, so curl may accept a
+  certificate that every browser rejects. Issue the SAN and the question never
+  comes up.

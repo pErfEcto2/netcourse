@@ -1,0 +1,8 @@
+id: m04
+title: Capture literacy
+order: 4
+hours: 2.5
+deps: [m01]
+outcome: >-
+  Prove from a capture whether the client, the server or the network failed, and
+  name the evidence packet by packet.

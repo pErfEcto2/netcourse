@@ -1,0 +1,90 @@
+id: m02.lab.guided
+kind: guided
+title: A host firewall, one rule at a time
+difficulty: 2
+timebox_s: 1500
+entry: fw
+tags: [nftables, stateful, conntrack]
+seed_vars:
+  octet: octet
+  svc: "port:8000-8999"
+prompt: |
+  Two nodes on one segment. fw is the box you are protecting, c1 is a client on
+  the same wire.
+
+      c1 10.{{octet}}.1.10  ----  10.{{octet}}.1.1 fw
+
+  fw already answers on two TCP ports: {{svc}} and 9999. c1 answers on 7777.
+  Nothing is filtered yet, so all of that works right now.
+
+  Build a host firewall on fw, one step at a time. Work on fw.
+
+  Step 1. Create a table in the inet family with one base chain on the input
+          hook, type filter, priority filter, policy drop. Write the whole thing
+          to a file and load it with `nft -f`, so there is never a moment when
+          the policy is half applied.
+  Step 2. Accept traffic that arrives on the loopback interface.
+  Step 3. Accept packets that belong to a flow already in progress, so fw can
+          still open connections of its own. Prove it from fw with
+          `curl -m3 http://10.{{octet}}.1.10:7777/`.
+  Step 4. Accept new connections to port {{svc}}, and nothing else. Port 9999
+          must become unreachable from c1.
+
+  Do not write a rule that accepts everything, and do not set the policy back to
+  accept.
+steps:
+  - {id: policy,   title: "an input base chain exists with policy drop"}
+  - {id: loopback, title: "loopback traffic is accepted"}
+  - {id: stateful, title: "fw can still reach c1 on port 7777"}
+  - {id: service,  title: "c1 reaches fw on port {{svc}}"}
+hints:
+  - "A firewall is a default answer plus a short list of exceptions. Decide the default first, then write the exceptions in the order the kernel will read them, most specific first."
+  - "You need a base chain attached to the hook that handles packets addressed to this machine, a policy on that chain, an expression that matches the incoming interface, and the conntrack state expression. Build the file, check it with the parse-only flag, then load it."
+  - |
+    Fill in the blanks and load the file:
+
+      table inet fw {
+        chain input {
+          type filter hook input priority ______ ; policy ______ ;
+          iif "lo" ______
+          ct state ______,______ accept
+          tcp dport {{svc}} ______
+        }
+      }
+solution: |
+  On fw, write /lab/fw.nft:
+
+    flush ruleset
+
+    table inet fw {
+      chain input {
+        type filter hook input priority filter; policy drop;
+        iif "lo" accept
+        ct state established,related accept
+        ct state invalid drop
+        tcp dport {{svc}} ct state new counter accept
+      }
+    }
+
+  Check it, then load it:
+
+    nft -c -f /lab/fw.nft
+    nft -f /lab/fw.nft
+
+  Verify, in this order:
+
+    nft list ruleset -a                          # handles and the drop policy
+    curl -m3 http://10.{{octet}}.1.10:7777/      # works, because of the ct rule
+    nft list ruleset                             # the ct counter has moved
+
+  From c1, port {{svc}} answers and port 9999 times out.
+explain: |
+  Two lines carry the whole design. `policy drop` decides the answer for
+  everything you did not mention, and `ct state established,related accept`
+  makes the ruleset stateful, so every rule below it only has to name the new
+  connections you permit.
+
+  Loading the file with `nft -f` replaces the ruleset in one transaction. Adding
+  the same rules one command at a time gives you a window where the policy is
+  drop and the accept rules are not in yet, which is how people lock themselves
+  out of a remote box.

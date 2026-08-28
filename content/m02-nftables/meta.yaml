@@ -1,0 +1,8 @@
+id: m02
+title: nftables from blank
+order: 2
+hours: 2.5
+deps: [m01]
+outcome: >-
+  Write a stateful ruleset into an empty table, prove each rule with a counter,
+  and explain what every line does and which hook it runs on.

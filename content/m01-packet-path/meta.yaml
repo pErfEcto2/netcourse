@@ -1,0 +1,8 @@
+id: m01
+title: Lab primer and the packet path
+order: 1
+hours: 1.0
+deps: []
+outcome: >-
+  Read any node's network state from a cold start, and say which route, source
+  address and interface the kernel will pick for a given packet.

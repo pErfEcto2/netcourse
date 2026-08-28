@@ -1,0 +1,32 @@
+nodes:
+  cli:
+    cap_add: [SYS_ADMIN]
+  r1:
+    sysctls: {net.ipv4.ip_forward: "1"}
+  r2:
+    sysctls: {net.ipv4.ip_forward: "1"}
+  srv:
+    sysctls:
+      net.ipv4.conf.all.rp_filter: "1"
+      net.ipv4.conf.default.rp_filter: "1"
+    cap_add: [SYS_ADMIN]
+segments:
+  north:
+    members:
+      r1: "10.{{octet}}.1.1/24"
+      srv: "10.{{octet}}.1.20/24"
+  south:
+    members:
+      r2: "10.{{octet}}.2.1/24"
+      srv: "10.{{octet}}.2.20/24"
+  client:
+    members:
+      cli: "10.{{octet}}.9.10/24"
+      r1: "10.{{octet}}.9.1/24"
+      r2: "10.{{octet}}.9.2/24"
+routes:
+  cli:
+    - {to: "default", via: "10.{{octet}}.9.1"}
+  srv:
+    - {to: "10.{{octet}}.9.0/24", via: "10.{{octet}}.1.1"}
+entry: cli

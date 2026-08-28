@@ -1,0 +1,12 @@
+nodes:
+  h1: {}
+  r1:
+    sysctls: {net.ipv4.ip_forward: "1"}
+  h2: {}
+links:
+  - {a: h1, b: r1, b_ip: "10.{{octet}}.1.1/24"}
+  - {a: r1, b: h2, a_ip: "10.{{octet}}.2.1/24", b_ip: "10.{{octet}}.2.10/24"}
+routes:
+  h2:
+    - {to: "default", via: "10.{{octet}}.2.1"}
+entry: h1

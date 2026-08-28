@@ -1,0 +1,417 @@
+- id: m08.q01
+  type: mcq
+  difficulty: 2
+  tags: [tls, sni, tooling]
+  timebox_s: 60
+  prompt: >-
+    You run `openssl s_client -connect 10.0.0.5:443` against a host that serves
+    four sites on one address, and you get a certificate for the wrong site.
+    Which option makes the server pick the right one?
+  choices:
+    a: "-servername, which sets the SNI value the server selects on"
+    b: "-showcerts, which asks for the full chain instead of one certificate"
+    c: "-CAfile, which tells the server which CA you trust"
+    d: "-alpn, which negotiates the application protocol"
+  answer: {kind: choice, value: a}
+  hints:
+    - "The server has to choose a certificate before any HTTP is sent, so the name has to travel inside the handshake itself."
+    - "One TLS extension carries the requested name in the ClientHello. The others listed here deal with the chain, the trust store and the application protocol."
+    - "Add the option that sets that extension to 10.0.0.5:443, naming the site you actually want."
+  solution: |
+    -servername
+
+    openssl s_client -connect 10.0.0.5:443 -servername shop.example.net </dev/null
+
+    Without it, OpenSSL sends no SNI when you connect to a bare address, and the
+    server answers with its default virtual host. That default is usually the
+    first server block defined on that address and port.
+  explain: >-
+    -CAfile changes what you trust, not what the server sends. -showcerts changes
+    how much of the chain is printed. Neither changes the selection.
+
+- id: m08.q02
+  type: predict_output
+  difficulty: 3
+  tags: [tls, chain]
+  timebox_s: 120
+  given: |
+    $ openssl s_client -connect api.example.net:443 -servername api.example.net -showcerts </dev/null 2>/dev/null | grep -c "BEGIN CERTIFICATE"
+    1
+    $ openssl x509 -in leaf.pem -noout -issuer
+    issuer=C=US, O=Example CA, CN=Example Issuing CA R3
+    $ grep -c "Example Issuing CA R3" /etc/ssl/certs/ca-certificates.crt
+    0
+    $ grep -c "Example Root CA X1" /etc/ssl/certs/ca-certificates.crt
+    1
+  prompt: >-
+    The server sends one certificate. Its issuer is an intermediate that is not in
+    your trust store, and the root above that intermediate is. What does
+    `curl https://api.example.net/` print?
+  answer:
+    kind: regex
+    value: "(unable to get local issuer|local issuer certificate|60)"
+  hints:
+    - "Trust is a path from the certificate you were handed up to something you already hold. Ask yourself whether that path can be walked with what is on this machine."
+    - "The client has the root and the leaf. The certificate that joins them was never sent and is not in the trust store, so the walk stops at the first step."
+    - "curl reports this as SSL certificate problem, followed by the phrase that names the certificate it could not find. The exit status is 60."
+  solution: |
+    curl: (60) SSL certificate problem: unable to get local issuer certificate
+
+    The server sent the leaf only. The client cannot join the leaf to the root it
+    trusts, because the intermediate is missing from both the wire and the store.
+
+    Fix it on the server: serve leaf and intermediate together.
+      cat leaf.crt intermediate.crt > fullchain.crt
+    Then point the server at fullchain.crt and reload it.
+  explain: >-
+    A browser often survives this, because it caches intermediates it has seen on
+    other sites and can fetch them from the AIA URL. curl does neither, so curl is
+    the honest witness.
+
+- id: m08.q03
+  type: fill
+  difficulty: 1
+  tags: [tls, tooling]
+  timebox_s: 45
+  prompt: >-
+    Which single `openssl s_client` option prints every certificate the server
+    sends, not only the leaf? Give the option exactly as you would type it.
+  answer:
+    kind: exact
+    value: "-showcerts"
+    accept: ["showcerts", "--showcerts"]
+  hints:
+    - "By default the tool summarises the peer and hides the rest of what arrived on the wire. You want the raw list."
+    - "The option name says what it does in one word, and it takes no argument."
+    - "openssl s_client -connect host:443 -servername host ________ </dev/null"
+  solution: |
+    -showcerts
+
+    openssl s_client -connect host:443 -servername host -showcerts </dev/null
+
+    Count what came back:
+      ... -showcerts </dev/null 2>/dev/null | grep -c "BEGIN CERTIFICATE"
+
+    Leaf plus one intermediate is 2. A 1 with a public CA means the chain is
+    incomplete.
+  explain: >-
+    -brief is the opposite option. Use -brief to answer "did it work", and
+    -showcerts to answer "what exactly did the server send".
+
+- id: m08.q04
+  type: mcq
+  difficulty: 3
+  tags: [tls, san]
+  timebox_s: 90
+  given: |
+    $ openssl x509 -in leaf.crt -noout -subject -ext subjectAltName
+    subject=CN=shop.example.net
+    X509v3 Subject Alternative Name:
+        DNS:www.example.net
+  prompt: >-
+    You connect to shop.example.net and the server sends this certificate. What
+    happens, and why?
+  choices:
+    a: "It is accepted, because the Common Name matches the name you asked for"
+    b: "It is rejected, because a subjectAltName is present and the CN is never consulted once it is"
+    c: "It is accepted, because DNS:www.example.net covers the whole example.net zone"
+    d: "It is rejected, because a certificate may carry only one name"
+  answer: {kind: choice, value: b}
+  hints:
+    - "Two places in this certificate carry a name. Only one of them is authoritative, and there is a rule about what happens to the other one when it is present."
+    - "Name validation reads the subjectAltName extension. The subject Common Name is only ever a fallback, and only when the extension is absent entirely."
+    - "A SAN exists here, so the CN shop.example.net is ignored. Compare the name you asked for against DNS:www.example.net alone."
+  solution: |
+    Rejected, name mismatch.
+
+    Once a subjectAltName extension exists, clients match against it and nothing
+    else. CN=shop.example.net is dead weight in this certificate.
+
+    Fix it by reissuing with the name in the extension:
+      subjectAltName = DNS:shop.example.net, DNS:www.example.net
+  explain: >-
+    OpenSSL falls back to the CN only when there is no SAN at all, which is why a
+    CN-only certificate can pass curl and still fail in every browser. Chrome
+    dropped CN in 2017 and Go dropped it in 1.15. Issue a SAN every time.
+
+- id: m08.q05
+  type: mcq
+  difficulty: 2
+  tags: [tls, chain, method]
+  timebox_s: 60
+  prompt: >-
+    A colleague says the site is fine because it loads in their browser, but your
+    curl fails with "unable to get local issuer certificate". What is the most
+    likely explanation?
+  choices:
+    a: "curl has an out of date trust store and the browser has a current one"
+    b: "The server omits the intermediate, and the browser is filling the gap from its own cache or from the AIA URL"
+    c: "The browser is using TLS 1.3 and curl is stuck on TLS 1.2"
+    d: "The browser is ignoring the certificate because the site is on an allow list"
+  answer: {kind: choice, value: b}
+  hints:
+    - "Ask what a browser can do that a command line client cannot, when a piece of the chain is missing."
+    - "Browsers keep certificates they have collected from other sites, and they will fetch a missing one over HTTP if the certificate says where it lives."
+    - "So the server is sending an incomplete chain, and only one of the two clients is repairing it. Check what the server sends with -showcerts, not what the browser shows."
+  solution: |
+    The server is not sending the intermediate.
+
+    Browsers cache intermediates they have seen elsewhere and can fetch a missing
+    one from the Authority Information Access URL. curl does neither, so curl sees
+    the chain as it really is.
+
+    Confirm from the outside:
+      openssl s_client -connect host:443 -servername host -showcerts </dev/null 2>/dev/null | grep -c "BEGIN CERTIFICATE"
+
+    Repair on the server by serving leaf plus intermediate.
+  explain: >-
+    A browser is a bad witness for chain problems. Java and Go clients fail the
+    same way curl does, so this bug reaches production through service to service
+    traffic long after someone has declared the site fine.
+
+- id: m08.q06
+  type: numeric
+  difficulty: 2
+  tags: [tls, chain]
+  timebox_s: 60
+  given: |
+    Your PKI is:  root CA  ->  issuing CA  ->  leaf for shop.example.net
+    Clients have the root CA in their trust store and nothing else.
+  prompt: >-
+    How many certificates must the server send in the handshake for these clients
+    to verify the leaf?
+  answer:
+    kind: numeric
+    fields:
+      certs: {value: "2", tolerance: 0}
+  hints:
+    - "The client needs an unbroken path from what it was handed to what it already holds. Work out which links of that path it is missing."
+    - "Count the certificates in the chain, then remove the ones the client already has in its trust store."
+    - "Three certificates exist. The client already holds one of them. The server sends the rest."
+  solution: |
+    2. The leaf and the issuing CA.
+
+      cat leaf.crt issuing.crt > fullchain.crt
+
+    Sending the root as well is harmless but pointless: a client that does not
+    already trust the root will not start trusting it because the server sent a
+    copy.
+  explain: >-
+    Leaf first, then each issuer in order. Some servers are strict about the order
+    and will refuse to load a chain that is shuffled.
+
+- id: m08.q07
+  type: order_steps
+  difficulty: 3
+  tags: [pki, openssl]
+  timebox_s: 150
+  prompt: >-
+    Put the steps in the order you carry them out when you issue a server
+    certificate from a private CA you already run.
+  steps:
+    a: "Sign the request with the CA key, passing the extension file"
+    b: "Write an extension file with basicConstraints, keyUsage, extendedKeyUsage and subjectAltName"
+    c: "Generate the leaf key and a certificate signing request for it"
+    d: "Concatenate leaf and issuing certificate into the chain the server will serve, then restart the server"
+  answer: {kind: order, value: ["c", "b", "a", "d"]}
+  hints:
+    - "Nothing can be signed before the thing being signed exists, and the signer needs to be told what claims to put in the result before it signs."
+    - "The request carries the key and the subject. The extension file carries the SAN and the constraints. Signing consumes both. Deployment comes last."
+    - "Key and request, then the extension file, then the signature, then the chain and the restart. Answer as four letters."
+  solution: |
+    c b a d
+
+      openssl req -new -newkey rsa:2048 -noenc -keyout leaf.key -out leaf.csr \
+        -subj "/CN=shop.lab.internal"
+
+      cat > leaf.ext <<'EOF'
+      basicConstraints = critical, CA:FALSE
+      keyUsage         = critical, digitalSignature, keyEncipherment
+      extendedKeyUsage = serverAuth
+      subjectAltName   = DNS:shop.lab.internal
+      EOF
+
+      openssl x509 -req -in leaf.csr -CA root.crt -CAkey root.key -CAcreateserial \
+        -days 397 -extfile leaf.ext -out leaf.crt
+
+      cat leaf.crt root.crt > fullchain.crt   # or leaf plus issuing CA
+  explain: >-
+    Extensions in a CSR are not copied into the certificate unless you ask for it,
+    so the extension file at signing time is what actually decides the SAN. Skip
+    it and you get a signed certificate that no modern client will accept by name.
+
+- id: m08.q08
+  type: mcq
+  difficulty: 3
+  tags: [tls, validity, clock]
+  timebox_s: 120
+  given: |
+    $ date -u
+    Tue 12 May 2026 09:14:02 UTC
+    $ openssl s_client -connect app.lab.internal:443 -servername app.lab.internal </dev/null 2>&1 | grep "Verify return code"
+    Verify return code: 9 (certificate is not yet valid)
+    $ openssl x509 -in served.crt -noout -dates
+    notBefore=Jun  1 00:00:00 2026 GMT
+    notAfter=Jul  3 00:00:00 2027 GMT
+    Every other TLS endpoint you test from this same machine verifies fine.
+  prompt: >-
+    What is actually wrong?
+  choices:
+    a: "The client clock is behind, so correct certificates look like future ones"
+    b: "The certificate was issued with a notBefore three weeks in the future"
+    c: "The intermediate is missing from the served chain"
+    d: "The certificate uses a signature algorithm this client does not support"
+  answer: {kind: choice, value: b}
+  hints:
+    - "This error has exactly two possible causes. One lives on your machine, the other lives in the certificate. Find the observation that rules one of them out."
+    - "Compare the machine time against the validity window, then ask what would happen to every other endpoint if the machine time were the wrong one."
+    - "The clock says May and the window opens in June. Other endpoints on this same clock verify, so the clock is not the odd one out."
+  solution: |
+    The certificate is dated in the future. Reissue it with a correct notBefore.
+
+    The method that separates the two causes:
+      date -u                                  # what this machine believes
+      openssl x509 -in served.crt -noout -dates # what the certificate claims
+      test another endpoint from the same box   # is the clock wrong for everyone
+
+    One endpoint failing on dates points at the certificate. Every endpoint
+    failing on dates at once points at the clock.
+  explain: >-
+    Return code 9 is "not yet valid" and 10 is "has expired". Do not treat either
+    as proof that the certificate is at fault. A container that inherits a broken
+    host clock produces both, and no amount of reissuing repairs it.
+
+- id: m08.q09
+  type: mcq
+  difficulty: 2
+  tags: [mtls, nginx]
+  timebox_s: 60
+  given: |
+    $ curl https://admin.lab.internal/
+    <html><head><title>400 No required SSL certificate was sent</title></head>
+  prompt: >-
+    The TLS handshake completed and the server answered with HTTP. What does this
+    response tell you?
+  choices:
+    a: "The server certificate failed to verify on the client side"
+    b: "The endpoint requires a client certificate and this request presented none"
+    c: "The server does not trust the CA that issued its own certificate"
+    d: "SNI was missing, so the server matched the wrong virtual host"
+  answer: {kind: choice, value: b}
+  hints:
+    - "This is the server refusing the request, not the client refusing the server. Read whose certificate is being described as missing."
+    - "The endpoint is doing mutual TLS: it asks the client for a certificate during the handshake and rejects the request when nothing arrives."
+    - "Present a certificate and its key on the client side, and the same request will get past this response."
+  solution: |
+    The endpoint requires a client certificate and you sent none.
+
+      curl --cert client.crt --key client.key https://admin.lab.internal/
+
+    On the server this is ssl_verify_client on, with ssl_client_certificate
+    naming the CA the server will accept client certificates from.
+  explain: >-
+    The two mTLS failures read differently. Nothing presented gives you this 400.
+    A certificate the server cannot chain to its client CA gives a different
+    rejection, and the server error log names the reason.
+
+- id: m08.q10
+  type: fill
+  difficulty: 3
+  tags: [mtls, nginx]
+  timebox_s: 90
+  prompt: >-
+    In nginx, which directive names the CA certificate file that client
+    certificates are verified against? Give the directive name only.
+  answer:
+    kind: exact
+    value: "ssl_client_certificate"
+    accept: ["ssl_client_certificate;", "ssl_client_certificate /path/to/ca.crt"]
+  hints:
+    - "Turning client verification on is one decision. Saying which authority you will accept clients from is a separate one, and it needs its own setting."
+    - "The directive sits beside ssl_verify_client and takes a path to a CA file, not a leaf."
+    - "ssl_verify_client on; plus ssl_______________ /lab/ca/root.crt;"
+  solution: |
+    ssl_client_certificate
+
+      ssl_client_certificate /lab/ca/root.crt;
+      ssl_verify_client on;
+
+    The file holds the CA, not a client leaf. Every client certificate that chains
+    to it is accepted, so the CA you point at is the whole access policy.
+
+    Confirm from outside what the server will accept:
+      openssl s_client -connect host:443 -servername host </dev/null 2>&1 \
+        | grep -A2 "Acceptable client certificate CA names"
+  explain: >-
+    Point this at the wrong CA and a perfectly good client certificate is
+    rejected. That failure looks identical to a client that sent nothing until you
+    read the acceptable CA names the server advertises.
+
+- id: m08.q11
+  type: fill
+  difficulty: 2
+  tags: [pki, trust-store, linux]
+  timebox_s: 90
+  given: |
+    You copied your private root to /usr/local/share/ca-certificates/lab-root.crt
+    on a Debian container. curl still rejects the service.
+  prompt: >-
+    Which command rebuilds the system trust bundle so curl picks the root up?
+    Give the command name only.
+  answer:
+    kind: exact
+    value: "update-ca-certificates"
+    accept: ["/usr/sbin/update-ca-certificates", "update-ca-certificates --fresh"]
+  hints:
+    - "Dropping a file into a directory does not change what any client reads. Something has to rebuild the single bundle they all open."
+    - "Debian ships one command for this. It scans that directory and regenerates /etc/ssl/certs/ca-certificates.crt."
+    - "Run it as root after the copy, then retry curl with no -k and no --cacert."
+  solution: |
+    update-ca-certificates
+
+      cp root.crt /usr/local/share/ca-certificates/lab-root.crt
+      update-ca-certificates
+
+    Two traps. The file has to end in .crt or the script ignores it. The file has
+    to be PEM, because a DER file is copied in and then quietly breaks the bundle.
+
+    Verify by behaviour, not by hope:
+      curl https://shop.lab.internal/     # no -k, no --cacert
+  explain: >-
+    Trust the root, never the leaf. Trusting a leaf directly also silences the
+    error, and then every client has to be touched again the next time that one
+    service rotates its key.
+
+- id: m08.q12
+  type: numeric
+  difficulty: 2
+  tags: [pki, lifetimes, automation]
+  timebox_s: 90
+  given: |
+    The CA/Browser Forum schedule caps public certificate lifetime at 200 days
+    from March 2026, 100 days from 2027 and 47 days from 2029.
+  prompt: >-
+    Under the 47 day cap, how many certificates does one endpoint consume in a 365
+    day year if each is replaced at the end of its validity? Round up to a whole
+    number.
+  answer:
+    kind: numeric
+    fields:
+      renewals: {value: "8", tolerance: 0}
+  hints:
+    - "Work out how many whole validity periods fit inside a year, then account for the part period left over at the end."
+    - "Divide the length of the year by the length of one certificate, then round the result up rather than down."
+    - "365 divided by 47 is a little under 8. A part period still needs a whole certificate."
+  solution: |
+    8.
+
+    365 / 47 = 7.77, and the leftover period still needs a certificate, so 8.
+
+    In practice you renew at about two thirds of the lifetime to leave room for a
+    failed attempt, which pushes it higher again. That is the point of the
+    schedule: at this cadence a human process fails, so issue, deploy, reload and
+    expiry alerting all have to be automated.
+  explain: >-
+    The old 398 day certificate let people renew by calendar reminder. Under 47
+    days a missed renewal is an outage every seven weeks, so renewal automation
+    becomes a design requirement rather than an improvement.

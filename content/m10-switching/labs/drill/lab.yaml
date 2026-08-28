@@ -1,0 +1,91 @@
+id: m10.lab.drill
+kind: drill
+title: The switched core is out of standard
+difficulty: 4
+timebox_s: 1500
+entry: sw1
+tags: [troubleshooting, stp, fdb, bridge]
+seed_vars:
+  octet: octet
+  prio: "choice:4096|8192"
+  fault: "choice:root|learning|portdown|ageing"
+prompt: |
+  Somebody worked on this switched core during the change window and did not
+  write down what they did. Hosts can still ping each other, so nothing looks
+  broken from a desk, but the core no longer matches the site standard.
+
+      h1 .11 --- eth0 [ sw1 ] eth1 =========== eth0 [ sw2 ] eth2 --- .12 h2
+                        eth2 =========== eth1        eth3 --- .13 h3
+
+      Both switches run br0. Everything is 10.{{octet}}.0.0/24.
+
+  The site standard for this core, all five parts of it:
+    1. Spanning tree is on, on both switches.
+    2. Both cables between sw1 and sw2 are members of br0 at both ends, and both
+       ports stay administratively up.
+    3. Exactly one port in the topology is blocking. That is the loop under
+       control, and it is what the second cable is for.
+    4. sw1 is the root bridge, with bridge priority {{prio}}.
+    5. Every port learns, and br0 holds a learned MAC entry for at least 60
+       seconds. Anything shorter and the core floods all day.
+
+  Exactly one of those five is violated. Find which, and repair it.
+
+  Repair the actual fault. Do not take a cable out of a bridge, do not shut a
+  port, and do not turn spanning tree off to make a symptom go away. With this
+  cabling, a bridge with both cables in it and STP off is a broadcast storm.
+
+  h3 is your witness. If you suspect the core is flooding, run
+  `tcpdump -nei eth0 icmp` on h3 and ping h2 from h1. h3 has no business seeing
+  that traffic, and if it does, the MAC table is not doing its job.
+hints:
+  - "Five statements, one of them false. Do not start from the hosts: they can all reach each other whatever the answer is, so pinging tells you nothing. Go to the switches and confirm each statement in turn against what the bridges actually report."
+  - "Four commands cover all five statements. `bridge link show` gives you port membership, port state and which port is blocking. `bridge -d link show` adds the per-port learning flag. `bridge fdb show br br0` shows what has been learned. Under /sys/class/net/br0/bridge/ read stp_state, priority, root_id, bridge_id and ageing_time."
+  - "Run these on sw1 and again on sw2 and compare: bridge link show ; bridge -d link show | grep learning ; cat /sys/class/net/br0/bridge/{stp_state,priority,root_id,bridge_id,ageing_time} . One switch disagrees with the standard on exactly one line. The repairs are ip link set br0 type bridge priority {{prio}} or ageing_time <centiseconds>, ip link set <iface> type bridge_slave learning on, and ip link set <iface> up."
+solution: |
+  Audit both switches against the five statements, one command at a time.
+
+    bridge link show                         # membership, state, who is blocking
+    bridge -d link show | grep -o 'learning ...'
+    bridge fdb show br br0 | grep -v permanent
+    cd /sys/class/net/br0/bridge
+    cat stp_state priority root_id bridge_id ageing_time
+
+  The four faults you may have been given, and the repair for each:
+
+    wrong root      sw1's root_id does not equal its bridge_id, so sw2 won the
+                    election. Repair on sw1:
+                      ip link set br0 type bridge priority {{prio}}
+                    Then root_id and bridge_id match on sw1, and sw2's root_id
+                    holds sw1's bridge id.
+
+    learning off    a port shows learning off in bridge -d link show and the host
+                    behind it is missing from the MAC table forever, so every
+                    frame to it is flooded. Repair on the switch that owns it:
+                      ip link set eth0 type bridge_slave learning on
+
+    port down       bridge link show lists only one of the two cables, or shows
+                    it without UP. The loop is gone and no port is blocking, so
+                    there is no redundancy left. Repair:
+                      ip link set eth1 up
+
+    ageing too low  ageing_time is a couple of hundred centiseconds instead of
+                    30000, so entries expire between packets and the table is
+                    always empty. Repair:
+                      ip link set br0 type bridge ageing_time 30000
+
+  Confirm from h3 with tcpdump that unicast between h1 and h2 no longer reaches
+  it, and confirm with bridge link show that exactly one port is blocking again.
+explain: |
+  Three of these four faults leave every ping working. That is what makes them
+  worth practising: the network is degraded, not down, and nobody opens a ticket.
+  A port left down costs you the redundancy you paid for and you find out during
+  the next cable failure. A port with learning off, or an ageing time set too
+  low, turns a switch into a hub, so every host on the segment receives traffic
+  meant for one of them, which is a capacity problem and a confidentiality
+  problem at the same time. The wrong root sends your traffic through a switch
+  nobody chose.
+
+  The method that finds all four is the same: write the standard down, then check
+  the box against it line by line. Symptoms did not lead you here, the standard
+  did.

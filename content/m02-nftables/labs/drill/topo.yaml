@@ -1,0 +1,18 @@
+nodes:
+  fw:
+    sysctls: {net.ipv4.ip_forward: "1"}
+  t1: {}
+  d1: {}
+  w1: {}
+links:
+  - {a: fw, b: t1, a_ip: "10.{{octet}}.1.1/24", b_ip: "10.{{octet}}.1.10/24"}
+  - {a: fw, b: d1, a_ip: "10.{{octet}}.2.1/24", b_ip: "10.{{octet}}.2.10/24"}
+  - {a: fw, b: w1, a_ip: "10.{{octet}}.3.1/24", b_ip: "10.{{octet}}.3.10/24"}
+routes:
+  t1:
+    - {to: "default", via: "10.{{octet}}.1.1"}
+  d1:
+    - {to: "default", via: "10.{{octet}}.2.1"}
+  w1:
+    - {to: "default", via: "10.{{octet}}.3.1"}
+entry: fw

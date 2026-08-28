@@ -1,0 +1,9 @@
+id: m03
+title: NAT and conntrack
+order: 3
+hours: 2.5
+deps: [m02]
+outcome: >-
+  Publish an internal service on a router's public address so that it answers
+  from outside and from inside, and name which of the four classic NAT faults is
+  in front of you from the symptom alone.

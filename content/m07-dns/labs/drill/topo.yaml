@@ -1,0 +1,16 @@
+nodes:
+  cli: {}
+  res: {}
+  auth: {}
+  out: {}
+segments:
+  lan:
+    members:
+      cli: "10.{{octet}}.5.10/24"
+      res: "10.{{octet}}.5.53/24"
+      auth: "10.{{octet}}.5.54/24"
+  wan:
+    members:
+      res: "198.51.100.53/24"
+      out: "198.51.100.10/24"
+entry: cli

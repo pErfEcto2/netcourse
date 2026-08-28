@@ -1,0 +1,87 @@
+id: m04.lab.drill
+kind: drill
+title: Name the fault from the capture
+difficulty: 4
+timebox_s: 1200
+entry: h1
+tags: [troubleshooting, tshark, reading]
+seed_vars:
+  octet: octet
+  port: "port:8000-8999"
+  upport: "port:9100-9899"
+  fault: "choice:rst|zerowin|loss|reorder"
+prompt: |
+  The nightly batch client on h1 pushes a file to h2 and then pulls a report
+  back. It used to take three seconds. Tonight it does not finish.
+
+      h1 ---- eth0 [ r1 ] eth1 ---- h2
+      10.{{octet}}.1.10   10.{{octet}}.2.1   10.{{octet}}.2.10
+
+  h2 listens on {{upport}} for the push and on {{port}} for the report.
+  Reproduce the run whenever you want with:
+
+      sh /lab/reproduce.sh
+
+  You are on call and you are not the owner of any of this. Diagnose it. Do not
+  repair it, do not restart anything, and do not remove what you find. The next
+  shift needs the fault in place.
+
+  Deliver two files:
+
+    /lab/evidence.pcap   the run, captured where you can see the fault
+    /lab/verdict.txt     one word and nothing else, from this list:
+
+        rst        an in-path device is resetting the connection
+        zerowin    the receiving application stopped reading its socket
+        loss       packets are being lost on the path
+        reorder    packets are arriving out of order
+
+  loss and reorder both produce retransmissions and duplicate ACKs, so counting
+  those two will not separate them. Two things will: how many frames the
+  dissector marks out of order, and how long the transfer takes when it does
+  finish. Reordering wastes work. Loss wastes time.
+
+  Getting the capture point right is most of the work. Two of these four faults
+  are invisible from the wrong end of the path.
+hints:
+  - "Start from what a capture can see. One of these faults is a packet that should not exist, one is a header field the receiver is setting, and two are about arrival order. Decide which end of the path each one is visible from before you capture anything."
+  - "Capture the whole run on h1 with tcpdump, then let the dissector do the sorting: tshark -r /lab/evidence.pcap -Y 'tcp.analysis.flags' and then the individual verdicts, tcp.analysis.retransmission, tcp.analysis.out_of_order, tcp.analysis.zero_window, and tcp.flags.reset==1."
+  - "tcpdump -ni eth0 -s0 -w /lab/evidence.pcap 'tcp port {{port}} or tcp port {{upport}}' in one shell, sh /lab/reproduce.sh in another. Then count each verdict: the one with a count in the hundreds, or the reset that arrives out of nowhere, is your answer. Write that single word to /lab/verdict.txt."
+solution: |
+  Capture first, and cover both connections:
+
+    tcpdump -ni eth0 -s0 -w /lab/evidence.pcap 'tcp port {{port}} or tcp port {{upport}}'
+    sh /lab/reproduce.sh
+
+  Then ask the dissector one question at a time:
+
+    tshark -r /lab/evidence.pcap -Y 'tcp.flags.reset==1'            -T fields -e ip.src -e ip.ttl
+    tshark -r /lab/evidence.pcap -Y 'tcp.analysis.zero_window'      -T fields -e ip.src
+    tshark -r /lab/evidence.pcap -Y 'tcp.analysis.retransmission'   -T fields -e frame.number | wc -l
+    tshark -r /lab/evidence.pcap -Y 'tcp.analysis.out_of_order'     -T fields -e frame.number | wc -l
+
+  How to read the four possible answers:
+
+    rst       a reset appears after the request, the connection dies at once,
+              and the reset's TTL does not match the server's other packets.
+    zerowin   the receiver advertises win=0 and the sender falls back to
+              one-byte probes with a doubling gap. No loss, no retransmissions.
+    loss      out of order frames in single figures, retransmissions well
+              ahead of them, and a transfer that takes seconds longer than it
+              should. Data really went missing, so the time is spent waiting.
+    reorder   out of order frames in the dozens. Retransmissions are high too,
+              because the sender gives up on segments that were only late, but
+              nothing was actually lost and the transfer still finishes fast.
+
+  Loss and reorder look identical from the sending end, where you only see the
+  ACK stream. Capture at the receiving end of the direction that is slow, then
+  compare the two counts and the elapsed time reproduce.sh prints.
+
+    echo <one word> > /lab/verdict.txt
+explain: |
+  The reflex this drill builds is placement first, dissector second, opinion
+  last. Every one of these four faults is a single tshark filter away once the
+  file is taken at the right point, and none of them can be told apart by
+  watching the application. Note also what you did not do: you did not restart
+  the service, and you did not remove the qdisc. A fault you repair before you
+  name it becomes a fault that comes back on someone else's shift.

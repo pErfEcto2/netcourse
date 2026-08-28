@@ -1,0 +1,9 @@
+nodes:
+  fw: {}
+  c1: {}
+segments:
+  lan:
+    members:
+      fw: "10.{{octet}}.1.1/24"
+      c1: "10.{{octet}}.1.10/24"
+entry: fw

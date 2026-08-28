@@ -1,0 +1,85 @@
+id: m10.lab.guided
+kind: guided
+title: Build a one-switch network and watch it learn
+difficulty: 2
+timebox_s: 1500
+entry: sw1
+tags: [bridge, fdb, flooding]
+seed_vars:
+  octet: octet
+  ageing: "choice:6000|9000|12000"
+prompt: |
+  Four nodes. sw1 is going to be the switch. h1, h2 and h3 are already addressed
+  and their cables are already in sw1, but sw1 has no bridge, so the three ports
+  are three unrelated interfaces and nothing reaches anything.
+
+      h1 .11 --- eth0 [ sw1 ] eth1 --- .12 h2
+                        eth2
+                          |
+                        .13 h3          all of 10.{{octet}}.0.0/24
+
+  Work on sw1 unless a step says otherwise. Check one step at a time.
+
+  Step 1. Create a bridge called br0 and bring it up. Do not turn STP on: there
+          is exactly one switch and no loop, so there is nothing to prevent.
+  Step 2. Enslave eth0, eth1 and eth2 to br0, and make sure all three are up.
+  Step 3. Set the MAC table ageing time on br0 to {{ageing}} centiseconds. Read
+          it back from /sys/class/net/br0/bridge/ageing_time and expect the value
+          you set, give or take one.
+  Step 4. Prove the switch works. From h1, ping 10.{{octet}}.0.12 and
+          10.{{octet}}.0.13.
+  Step 5. Prove it learned. Run `bridge fdb show br br0` and find all three host
+          MAC addresses, each against the port its host is cabled to. Entries you
+          type in by hand do not count.
+
+  Worth doing while you are here, because it is the point of the whole module.
+  Before step 4, run `bridge fdb show br br0 | grep -v permanent` and see the
+  table empty. Then start `tcpdump -nei eth0 icmp` on h3, ping h2 from h1, and
+  watch h3 receive the first frame it has no business seeing. That is flooding.
+  Ping again and h3 gets nothing, because sw1 now knows which port h2 is on.
+steps:
+  - {id: bridge,  title: "br0 exists on sw1 and is up"}
+  - {id: ports,   title: "eth0, eth1 and eth2 are enslaved to br0 and up"}
+  - {id: ageing,  title: "br0 ageing time is {{ageing}} centiseconds"}
+  - {id: reach,   title: "h1 reaches h2 and h3 through the switch"}
+  - {id: fdb,     title: "all three host MACs are learned on the right ports"}
+hints:
+  - "A switch is a device that owns ports. Right now sw1 owns nothing: the three interfaces have no common parent, so a frame arriving on one has nowhere to go. Create the parent, then hand it the ports."
+  - "`ip link add ... type bridge` creates it, `ip link set <iface> master br0` hands a port to it, and `ip link set br0 type bridge ageing_time <n>` changes the table timer. Read the result with `bridge link show` and `bridge fdb show br br0`."
+  - "ip link add br0 type bridge ; ip link set br0 up ; then for eth0, eth1 and eth2: ip link set <iface> master br0 and ip link set <iface> up. Set the timer with ip link set br0 type bridge ageing_time {{ageing}}."
+solution: |
+  On sw1:
+
+    ip link add br0 type bridge
+    ip link set br0 up
+    for i in eth0 eth1 eth2; do
+      ip link set $i master br0
+      ip link set $i up
+    done
+    ip link set br0 type bridge ageing_time {{ageing}}
+
+  Read it back:
+
+    bridge link show
+    cat /sys/class/net/br0/bridge/ageing_time
+
+  From h1:
+
+    ping -c2 10.{{octet}}.0.12
+    ping -c2 10.{{octet}}.0.13
+
+  Back on sw1:
+
+    bridge fdb show br br0 | grep -v permanent
+
+  Three short lines, one per host, each naming the port that host is cabled to.
+  The ageing time you set is how long each of those lines survives without
+  another frame from that address.
+explain: |
+  Nothing here told the switch where any host lives. It worked that out from the
+  source address of every frame that arrived, which is the whole of MAC learning.
+  Until it knows, it floods, and flooding is why the first packet of a
+  conversation always gets through and why a switch with a broken table quietly
+  turns into a hub. The ageing timer is the other half: an entry that is not
+  refreshed disappears, so a host that goes silent for longer than the ageing
+  time is flooded to again on its next inbound packet.

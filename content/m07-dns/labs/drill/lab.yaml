@@ -1,0 +1,88 @@
+id: m07.lab.drill
+kind: drill
+title: The name will not resolve
+difficulty: 4
+timebox_s: 1200
+entry: cli
+tags: [troubleshooting, dns, dig, unbound]
+seed_vars:
+  octet: octet
+  zone: "choice:acme|globex|initech|hooli|umbrella|contoso"
+  host: "choice:www|shop|portal|intranet"
+  last: "int:40-79"
+  fault: "choice:acl|iface|search|negcache"
+prompt: |
+  Four nodes. res is the site resolver and has a foot in both networks.
+
+      cli  10.{{octet}}.5.10 --+                        +-- 198.51.100.10 out
+      auth 10.{{octet}}.5.54 --+-- res 10.{{octet}}.5.53 --+   198.51.100.53
+                                   (unbound)                  (the internet side)
+
+  auth is authoritative for {{zone}}.internal. res resolves for the office
+  network and for nobody else. out is a machine on the internet side: it must
+  never get an answer out of res.
+
+  On cli this used to work and now does not:
+
+      getent hosts {{host}}
+
+  It must return 10.{{octet}}.5.{{last}}.
+
+  Find the stage that broke and fix it. The four places a lookup can die are the
+  client stub, the resolver's policy, the resolver's cache, and the origin.
+  Localise it before you change anything.
+
+  Rules:
+    - res must still refuse queries from 198.51.100.0/24. Opening it up to
+      everyone is not a fix, it is an open resolver.
+    - No /etc/hosts entries. The point is to make DNS work, not to route around it.
+
+  Config lives at /lab/unbound.conf on res and /lab/named.conf with /lab/db.zone
+  on auth. Restart unbound with:
+      kill $(cat /lab/unbound.pid) ; unbound -c /lab/unbound.conf
+  Reload named with:
+      kill -HUP $(cat /lab/named.pid)
+hints:
+  - "Ask the same question at each stage in turn, from the origin outwards, and find the first stage whose answer differs from the one before it. Also compare the system path against plain DNS, because they do not consult the same things."
+  - "Four commands, in this order: `dig +norecurse @auth <fqdn>` for the origin, `dig @res <fqdn>` for the resolver, `cat /etc/resolv.conf` for the stub, and `getent hosts <short name>` for the system path. Read the status word in each dig header: REFUSED, SERVFAIL and NXDOMAIN mean three different things."
+  - "One of these is wrong: unbound refuses the office network in access-control, unbound is bound to the loopback interface only, resolv.conf on cli carries the wrong search domain, or the resolver is holding a cached NXDOMAIN from before the record existed. The first two and the last are all fixed on res, the third on cli."
+solution: |
+  Work from the origin outwards.
+
+    dig +norecurse @10.{{octet}}.5.54 {{host}}.{{zone}}.internal A   # origin, expect aa
+    dig @10.{{octet}}.5.53 {{host}}.{{zone}}.internal A              # resolver
+    cat /etc/resolv.conf                                              # stub
+    getent hosts {{host}}                                             # system path
+
+  What each result means:
+
+    origin answers, resolver says REFUSED
+      Policy. access-control in /lab/unbound.conf does not allow 10.{{octet}}.5.0/24.
+      Set that one network to allow and leave everything else refused.
+
+    resolver does not answer at all, connection refused
+      It is not listening where you are asking. Check `interface:` in
+      /lab/unbound.conf and `ss -lnu 'sport = :53'` on res.
+
+    origin answers, resolver says NXDOMAIN
+      A cached negative answer. Somebody asked before the record existed, and the
+      lifetime came from the last field of the SOA, not from the new record.
+      Restart unbound to drop the cache.
+
+    dig with the full name works and getent with the short name does not
+      The stub. The search domain in /etc/resolv.conf on cli is wrong, so the
+      short name is being expanded into a domain that does not exist.
+
+  After any change to /lab/unbound.conf:
+
+    kill $(cat /lab/unbound.pid)
+    unbound -c /lab/unbound.conf
+    ss -lnu 'sport = :53'
+explain: |
+  The status word does most of the work here. REFUSED means the server declined
+  and looked nothing up, so it is a policy fault and the zone is irrelevant.
+  NXDOMAIN from the resolver while the origin answers means the resolver is
+  holding something, not missing something. Nothing at all means you are talking
+  to a socket that does not exist.
+
+  Note which of these no application log would ever show. All four.

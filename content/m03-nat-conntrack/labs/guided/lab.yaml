@@ -1,0 +1,95 @@
+id: m03.lab.guided
+kind: guided
+title: Masquerade a network out
+difficulty: 3
+timebox_s: 1500
+entry: r1
+tags: [nat, masquerade, conntrack]
+seed_vars:
+  octet: octet
+  svc: "port:8000-8999"
+prompt: |
+  A private network behind a router, and one server out on the public side.
+
+      c1 10.{{octet}}.1.10 --- eth0 [ r1 ] eth1 --- srv 198.51.100.10
+                                 10.{{octet}}.1.1   198.51.100.1
+
+  srv answers HTTP on port {{svc}} and tells you which node replied. r1 forwards
+  already. srv has one route, for 198.51.100.0/24, and has never heard of
+  10.{{octet}}.0.0/16.
+
+  Step 1. From c1, run `curl -m3 http://198.51.100.10:{{svc}}/` and watch it
+          hang. On r1, run `tcpdump -nni eth1 port {{svc}}` and run the curl
+          again. The request leaves. Nothing comes back. Say why before you
+          read on.
+  Step 2. On r1, create a table in the ip family with a base chain of type nat
+          on the hook that runs after the routing decision, at the standard
+          source priority, with policy accept.
+  Step 3. Add one rule to that chain so that anything leaving eth1 gets the
+          address eth1 currently holds.
+  Step 4. Run the curl from c1 again. It answers. Then on r1 run
+          `conntrack -L -p tcp` and read both tuples of the entry.
+  Step 5. Run `conntrack -E` on r1 in one shell, make a request from c1 in
+          another, and watch the flow being created and destroyed.
+
+  Fix this on r1 with NAT. Adding a route back to 10.{{octet}}.1.0/24 on srv is
+  not the exercise and is checked against.
+steps:
+  - {id: natchain, title: "r1 has a nat base chain on the postrouting hook"}
+  - {id: masq,     title: "c1 reaches srv on {{svc}}"}
+  - {id: natsrc,   title: "srv sees the request coming from 198.51.100.1"}
+  - {id: ctshow,   title: "conntrack on r1 records the translation"}
+hints:
+  - "The request arrives at the server. The reply has nowhere to go, because the server has never heard of the client's network. Change what the server thinks the sender is, and the reply finds its way back without the server learning anything new."
+  - "You need a table in the ip family, a base chain whose type is nat on the hook that runs after the routing decision, at the standard source priority, and the statement that rewrites the source to whatever the outgoing interface currently holds. Read the result back with the conntrack tool, not with tcpdump."
+  - |
+    Fill in the blanks on r1:
+
+      table ip nat {
+        chain postrouting {
+          type nat hook ______ priority ______ ; policy accept;
+          oifname "____" ______
+        }
+      }
+solution: |
+  On r1, write /lab/nat.nft:
+
+    table ip nat {
+      chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname "eth1" counter masquerade
+      }
+    }
+
+  Load it:
+
+    nft -f /lab/nat.nft
+
+  Then from c1:
+
+    curl -m3 http://198.51.100.10:{{svc}}/       # answers with: srv
+
+  And on r1:
+
+    conntrack -L -p tcp
+
+    tcp 6 118 TIME_WAIT src=10.{{octet}}.1.10 dst=198.51.100.10 sport=51244 \
+        dport={{svc}} src=198.51.100.10 dst=198.51.100.1 sport={{svc}} \
+        dport=51244 [ASSURED]
+
+  The reply tuple says the answer is expected back at 198.51.100.1, which is
+  r1's outside address. That is the proof that the source was rewritten.
+
+  `snat to 198.51.100.1` would work here too, because the address is static and
+  will not change. `masquerade` is the right habit for an interface whose address
+  is handed out by DHCP.
+explain: |
+  Nothing on srv changed and nothing on srv had to change. That is the whole
+  point of source NAT: the far side only ever sees an address it can already
+  reach, so the reply is routed by rules that were already there.
+
+  The translation lives in the conntrack entry, not in the rule. The rule fires
+  once, for the first packet of the flow, and every packet after that is
+  rewritten from the record. That is why `conntrack -L` is the tool that proves
+  NAT is working, and why a conntrack table that has filled up breaks NAT before
+  it breaks anything else.

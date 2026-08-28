@@ -1,0 +1,343 @@
+- id: m06.q01
+  type: mcq
+  difficulty: 2
+  tags: [ss, backlog]
+  timebox_s: 90
+  given: |
+    $ ss -lnt
+    State  Recv-Q Send-Q Local Address:Port Peer Address:Port
+    LISTEN 3      2            0.0.0.0:8080      0.0.0.0:*
+  prompt: >-
+    What do the two queue numbers mean on this LISTEN socket?
+  choices:
+    a: "3 bytes are unread and 2 bytes are unacknowledged"
+    b: "3 connections are waiting for accept(), and the accept queue holds at most 2"
+    c: "3 clients are mid-handshake and 2 have been rejected"
+    d: "3 is the process count and 2 is the thread count"
+  answer: {kind: choice, value: b}
+  hints:
+    - "These two columns do not mean the same thing on a listening socket as they do on an established one."
+    - "On LISTEN, both columns count connections, not bytes. One is the current depth, the other is the limit."
+    - "Recv-Q is how many finished connections are parked waiting for the application to pick them up. Send-Q is the ceiling on that queue."
+  solution: |
+    Recv-Q = 3 completed connections waiting for accept().
+    Send-Q = 2, the size of the accept queue.
+
+    The queue is over its limit, so further completed handshakes are dropped.
+    On an ESTABLISHED socket the same columns are byte counts: unread received
+    bytes and unacknowledged sent bytes.
+  explain: >-
+    Reading these two columns correctly is the whole accept-queue diagnosis. A
+    Recv-Q that sits at or above Send-Q on a LISTEN socket means the application
+    is not accepting fast enough, or not at all.
+
+- id: m06.q02
+  type: fill
+  difficulty: 3
+  tags: [counters, backlog]
+  timebox_s: 90
+  prompt: >-
+    Clients report connections that hang and then succeed on retry. You suspect
+    the accept queue. Name the `nstat` counter that proves the accept queue
+    overflowed.
+  answer:
+    kind: exact
+    value: "TcpExtListenOverflows"
+    accept: ["ListenOverflows", "TcpExtListenOverflows", "tcpextlistenoverflows"]
+  hints:
+    - "The kernel counts this drop, it does not log it. The counter is in the TCP extended set."
+    - "Run `nstat -az` and look at the names that contain the word Listen."
+    - "Two counters match: one names the exact cause, the other counts every drop at that stage. You want the one whose name says the queue ran over."
+  solution: |
+    TcpExtListenOverflows
+
+    Read it with:
+      nstat -az | grep -E 'ListenOverflows|ListenDrops'
+
+    ListenDrops counts every drop at the listen stage for any reason, so it is
+    always at least as large as ListenOverflows. When the two move together and
+    by the same amount, the accept queue is the whole story.
+  explain: >-
+    Nothing is logged for this drop. The client sees a slow connect because TCP
+    retransmits the third handshake packet, which is why the symptom reaches you
+    as "slow" rather than "refused".
+
+- id: m06.q03
+  type: numeric
+  difficulty: 3
+  tags: [backlog, sysctl]
+  timebox_s: 120
+  given: |
+    net.core.somaxconn = 128
+    The application calls listen(fd, 4096).
+  prompt: >-
+    What value will `ss -lnt` show in Send-Q for this listening socket?
+  answer:
+    kind: numeric
+    fields:
+      sendq: {value: "128", tolerance: 0}
+  hints:
+    - "The application asks for a queue size. Something else decides whether it gets it."
+    - "The kernel takes the smaller of the application's request and a system-wide ceiling."
+    - "min(4096, 128). Work out which one wins."
+  solution: |
+    128.
+
+    The effective accept queue is min(listen backlog, net.core.somaxconn), fixed
+    at the moment listen() is called. The application asked for 4096 and the
+    system ceiling clamped it to 128.
+
+    Two consequences:
+      - raising somaxconn alone does nothing until the process calls listen()
+        again, which normally means restarting it
+      - raising the application backlog alone does nothing while somaxconn is low
+  explain: >-
+    Both numbers have to be right, and the socket has to be recreated afterwards.
+    That is why so much backlog tuning appears to have no effect.
+
+- id: m06.q04
+  type: mcq
+  difficulty: 3
+  tags: [tcp-states]
+  timebox_s: 90
+  prompt: >-
+    A server accumulates thousands of sockets in CLOSE_WAIT. What does that tell
+    you?
+  choices:
+    a: "The clients are disconnecting rudely and the kernel needs a shorter timeout"
+    b: "The peer closed, and the local application has not called close() on the descriptor"
+    c: "The network is dropping FIN packets"
+    d: "TIME_WAIT is exhausted and sockets are backing up behind it"
+  answer: {kind: choice, value: b}
+  hints:
+    - "Each TCP close state names which side of the conversation is being waited on. Work out who this one is waiting for."
+    - "CLOSE_WAIT is entered after a FIN arrives and is acknowledged. Ask what still has to happen for the socket to leave that state."
+    - "The kernel has done everything it can. Only one actor can move the socket out of CLOSE_WAIT, and it is not the kernel and not the peer."
+  solution: |
+    The application is leaking file descriptors.
+
+    The peer sent FIN, the kernel acknowledged it and moved the socket to
+    CLOSE_WAIT, and the socket stays there until the local process calls close().
+    There is no timeout and no sysctl for this. The fix is in the code, usually a
+    missing close in an error path.
+
+    Compare:
+      TIME_WAIT   you closed first, kernel is holding the four-tuple for 60s. Normal.
+      FIN_WAIT2   you closed, peer has not. You are waiting for them.
+      CLOSE_WAIT  peer closed, you have not. They are waiting for you. Your bug.
+  explain: >-
+    This is the single most useful state to recognise, because it converts a
+    network-looking symptom into an application bug report with evidence.
+
+- id: m06.q05
+  type: mcq
+  difficulty: 3
+  tags: [time-wait, sysctl]
+  timebox_s: 90
+  prompt: >-
+    A 2015 runbook tells you to set `net.ipv4.tcp_tw_recycle=1` to clear
+    TIME_WAIT sockets. What do you do?
+  choices:
+    a: "Set it, it is the documented fix for TIME_WAIT pressure"
+    b: "Set it only on the server, never on the client"
+    c: "Reject it. The knob was removed in kernel 4.12 and it broke clients behind NAT"
+    d: "Set it together with tcp_tw_reuse so the two balance out"
+  answer: {kind: choice, value: c}
+  hints:
+    - "Check whether the knob still exists on a current kernel before you argue about whether it is wise."
+    - "It was removed in 4.12. The reason involves how it treated many clients that share one public address."
+    - "It made per-host decisions from TCP timestamps. Behind NAT, many hosts look like one, so their timestamps appear to go backwards and their SYNs were dropped."
+  solution: |
+    Reject it.
+
+    tcp_tw_recycle was removed in Linux 4.12. It dropped SYNs whose TCP
+    timestamps looked older than the last one seen from that address, which is
+    exactly what happens when many clients share one NAT address. The result was
+    a fraction of users unable to connect, intermittently, with nothing logged.
+
+    The safe relative is net.ipv4.tcp_tw_reuse=1, which lets a new outbound
+    connection reuse a TIME_WAIT slot when timestamps prove the old connection is
+    finished. It affects outbound connections only.
+  explain: >-
+    Old tuning advice ages badly. Confirm a sysctl still exists on the kernel you
+    run before you spend an evening arguing about its value.
+
+- id: m06.q06
+  type: numeric
+  difficulty: 3
+  tags: [ports, sysctl]
+  timebox_s: 120
+  given: |
+    $ sysctl net.ipv4.ip_local_port_range
+    net.ipv4.ip_local_port_range = 32768	60999
+  prompt: >-
+    How many source ports can this host use for outbound connections to one
+    destination address and port?
+  answer:
+    kind: numeric
+    fields:
+      ports: {value: "28232", tolerance: 0}
+  hints:
+    - "The range is inclusive at both ends, so it is not a plain subtraction."
+    - "Count the integers from the low bound to the high bound, including both."
+    - "60999 - 32768 = 28231, and then add one for the inclusive low end."
+  solution: |
+    28232 ports.
+
+    60999 - 32768 + 1 = 28232.
+
+    A client that opens and closes one connection per request holds each of those
+    ports in TIME_WAIT for 60 seconds afterwards, so the sustainable rate to a
+    single destination is roughly 28232 / 60, about 470 connections per second,
+    before connect() starts failing with EADDRNOTAVAIL.
+  explain: >-
+    The fix order matters: reuse connections first, widen the range second, add
+    source addresses third. Widening the range only buys time if the real problem
+    is that nothing is being reused.
+
+- id: m06.q07
+  type: mcq
+  difficulty: 4
+  tags: [rp_filter, routing]
+  timebox_s: 120
+  given: |
+    srv has two interfaces:
+      eth0  10.20.1.20/24
+      eth1  10.20.2.20/24
+    Its route to the client network is:
+      10.20.9.0/24 via 10.20.2.1 dev eth1
+    Client packets from 10.20.9.10 arrive on eth0.
+    net.ipv4.conf.all.rp_filter = 1
+  prompt: >-
+    Packets from the client are discarded and the application logs nothing. Why?
+  choices:
+    a: "The client is on a network srv has no route to, so replies are unroutable"
+    b: "Strict reverse path filtering drops the packet because the route back to the source leaves by eth1, not eth0"
+    c: "eth0 has no address in the client's subnet, so the kernel cannot match the packet"
+    d: "The kernel requires ip_forward to accept packets on a second interface"
+  answer: {kind: choice, value: b}
+  hints:
+    - "The packet is dropped on arrival, before any socket sees it. Something is checking where it came from."
+    - "The check takes the source address, looks up the route back to it, and compares the result with the arrival interface."
+    - "Route back to 10.20.9.10 leaves by eth1. The packet arrived on eth0. In strict mode those must match."
+  solution: |
+    Strict reverse path filtering.
+
+    With rp_filter=1 the kernel routes the source address of every arriving
+    packet and drops it unless that route points out of the interface the packet
+    came in on. Here the return route uses eth1 and the packet came in on eth0,
+    so it dies before any socket, log or firewall counter you would normally read.
+
+    Confirm it:
+      nstat -az | grep IPReversePathFilter
+
+    Fix the route, not the sysctl:
+      ip route replace 10.20.9.0/24 via 10.20.1.1 dev eth0
+
+    Loose mode (rp_filter=2) accepts the packet if any route back exists at all,
+    and is the honest choice when the asymmetry is deliberate.
+  explain: >-
+    The effective value for a device is max(conf.all, conf.<dev>), so a per-device
+    setting of 0 is overridden by conf.all=1. Check both before you conclude the
+    filter is off.
+
+- id: m06.q08
+  type: order_steps
+  difficulty: 3
+  tags: [counters, method]
+  timebox_s: 120
+  prompt: >-
+    Put the counter sources in the order that narrows a drop fastest, from the
+    highest layer to the lowest.
+  steps:
+    a: "cat /proc/net/softnet_stat, column 2, per CPU backlog drops"
+    b: "nstat -az, TCP extended counters"
+    c: "ip -s -s link show eth0, device errors and drops"
+  answer: {kind: order, value: ["b", "c", "a"]}
+  hints:
+    - "Start where the symptom was reported and work downwards until a number moves."
+    - "One source describes TCP behaviour, one describes the device, one describes the CPU that services the device."
+    - "TCP counters first, then the device counters, then the per-CPU softirq backlog. Answer as: b c a"
+  solution: |
+    b c a
+
+    nstat -az            TCP saw the packet and made a decision about it
+    ip -s -s link        the device saw the packet and gave up on it
+    /proc/net/softnet_stat  the CPU could not drain the backlog, so nothing above
+                            it ever saw the packet
+
+    The first source whose numbers move tells you which layer owns the problem,
+    and therefore which knob is even capable of changing anything.
+  explain: >-
+    Working downwards means you stop at the first layer that explains the loss.
+    Working upwards means you read three sets of counters every time.
+
+- id: m06.q09
+  type: predict_output
+  difficulty: 3
+  tags: [ss, tcp-states]
+  timebox_s: 120
+  given: |
+    h1 opens a connection to srv:8080. The server accepts it and then never
+    closes the descriptor. h1 closes its side and exits.
+  prompt: >-
+    Which TCP state does the socket on srv sit in afterwards?
+  answer:
+    kind: regex
+    value: "close[_ -]?wait"
+  hints:
+    - "One side sent a FIN and the other side acknowledged it. Name the state the acknowledging side moves to."
+    - "The server is the side that received the FIN. Its application has not called close()."
+    - "It is one of CLOSE_WAIT, FIN_WAIT2 or TIME_WAIT. Pick the one that means 'the peer is finished and I am not'."
+  solution: |
+    CLOSE_WAIT, on the server.
+
+    h1 sits in FIN_WAIT2 for as long as it lives, because the server never sends
+    its own FIN. Once h1 exits, its socket is gone and the server socket stays in
+    CLOSE_WAIT forever.
+
+    See it with:
+      ss -tanH state close-wait 'sport = :8080'
+
+    TIME_WAIT would appear on whichever side closed first, and only after both
+    sides had closed.
+  explain: >-
+    This pairing is worth memorising: FIN_WAIT2 on one side and CLOSE_WAIT on the
+    other means a half-closed connection that only the application owning the
+    CLOSE_WAIT can finish.
+
+- id: m06.q10
+  type: mcq
+  difficulty: 2
+  tags: [ss]
+  timebox_s: 90
+  given: |
+    $ ss -tino dst 10.20.1.20
+    ESTAB 0 0 10.20.1.10:44210 10.20.1.20:8080
+        cubic wscale:7,7 rto:284 rtt:83.9/12.1 cwnd:4 retrans:0/61 timer:(on,0.9sec,3)
+  prompt: >-
+    Which single field is the strongest evidence of packet loss on this path?
+  choices:
+    a: "rto:284"
+    b: "cwnd:4"
+    c: "retrans:0/61"
+    d: "wscale:7,7"
+  answer: {kind: choice, value: c}
+  hints:
+    - "Three of these are consequences. One is a direct count of an event that only happens when a segment did not arrive."
+    - "Look for the field that counts retransmitted segments rather than describing the current window or timer."
+    - "retrans:X/Y is current/total. A total of 61 means 61 segments had to be sent again."
+  solution: |
+    retrans:0/61
+
+    The pair is current/total: nothing is being retransmitted right now, and 61
+    segments have been retransmitted over the life of this connection.
+
+    The others are effects of that loss, not evidence of it:
+      cwnd:4     the congestion window collapsed, consistent with loss
+      rto:284    the retransmit timeout, derived from rtt
+      timer:(on,0.9sec,3)  a retransmit timer on its third attempt right now
+      wscale:7,7 window scaling, negotiated at handshake, unrelated
+  explain: >-
+    A high retrans count with a low, steady rtt points at the path. A rising rtt
+    with no retrans points at a slow peer or a full queue somewhere ahead of it.

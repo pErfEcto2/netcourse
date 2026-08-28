@@ -1,0 +1,8 @@
+id: m10
+title: "Switches: bridges, MAC tables, STP and link aggregation"
+order: 3
+hours: 2.0
+deps: [m01]
+outcome: >-
+  Build and troubleshoot a switched L2 network on Linux, read a MAC table,
+  explain why traffic floods, and prove which port STP blocked and why.

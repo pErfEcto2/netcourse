@@ -1,0 +1,98 @@
+id: m02.lab.drill
+kind: drill
+title: The ruleset looks right
+difficulty: 4
+timebox_s: 1200
+entry: fw
+tags: [nftables, troubleshooting]
+seed_vars:
+  octet: octet
+  web: "port:8000-8999"
+  fault: "choice:order|noct|chain|prio"
+prompt: |
+  Same three zones as the build lab, and a ruleset is already loaded on fw.
+  It was written by someone who knew what they were doing. It reads correctly
+  and it does not behave correctly.
+
+      trust  t1 10.{{octet}}.1.10 --- eth0 [ fw ] eth2 --- w1 10.{{octet}}.3.10  wan
+                                            |
+                                           eth1
+                                            |
+      dmz    d1 10.{{octet}}.2.10 ----------+
+
+  The ruleset is supposed to give you:
+    1. trust to dmz on TCP {{web}} only
+    2. nothing at all from dmz toward trust
+    3. trust and dmz may both open connections to wan
+
+  At least one of those is broken. Find out which, find out why, and repair it.
+
+  Two things are not repairs. Do not set any chain to `policy accept`, and do not
+  add a rule that accepts without matching on anything. Both will be checked.
+
+  Before you change a rule, say out loud which rule you think is at fault and
+  what you expect its counter to read. Then look.
+hints:
+  - "A ruleset can be wrong in four ways that all read correctly on the page: the rules are in the wrong order, a rule sits in the wrong place, a whole class of traffic was never described, or something else is looking at the packet before your rules do."
+  - "Reproduce one broken flow, then list the ruleset and read the per-rule counters. A rule with zero packets never saw the traffic. Also count the base chains on each hook and read their priorities, because the first chain to reach a drop policy ends the packet."
+  - |
+    Work through this list against your own output:
+
+      does the accept rule for the broken flow have a non-zero counter?
+      is there a drop rule above it that also matches?
+      is the rule on a chain attached to the hook that carries this traffic?
+      is there more than one base chain on that hook, and which priority runs first?
+      is there a rule for packets that belong to a flow already in progress?
+solution: |
+  Method first. Pick one broken flow and make it happen on repeat, for example
+  from t1:
+
+    curl -m3 http://10.{{octet}}.2.10:{{web}}/
+
+  Then on fw:
+
+    nft list ruleset -a
+
+  Read three things in this order: the base chains and their priorities, the
+  order of the rules inside the chain that should carry this flow, and the
+  counters. That triple names every fault in this drill.
+
+  The four faults and their repairs:
+
+    order   A general drop for the trust-to-dmz pair sits above the specific
+            accept for port {{web}}. The drop counter moves, the accept counter
+            stays at zero.
+            Repair: delete the drop rule by handle, or re-load a file in which
+            the specific rule comes first.
+
+    noct    The rule for packets belonging to a flow already in progress is
+            missing. Every permitted flow breaks at the same moment, and the
+            accept counters do move, because the outgoing SYN matched. Only the
+            reply is lost.
+            Repair: add `ct state established,related accept` at the top of the
+            forward chain.
+
+    chain   The accept rule for trust to dmz is on a chain attached to the input
+            hook. Its counter is zero and it will stay zero, because forwarded
+            traffic never enters the input hook.
+            Repair: delete it there and add it to the forward chain.
+
+    prio    A second base chain is attached to the forward hook at priority
+            -150, with policy drop and no rules. It runs before the policy chain
+            at priority 0, every packet reaches the end of it, and the drop
+            policy ends the packet. Nothing in the real chain ever runs.
+            Repair: delete that chain.
+
+  Whatever you found, prove it the same way afterwards: reproduce all three
+  required flows and confirm the counters you expected are the counters that
+  moved.
+explain: |
+  Every one of these four faults produces a ruleset that reads correctly. None of
+  them produces an error at load time. That is why counters are the primary
+  firewall diagnostic: they turn "this rule should match" into "this rule did or
+  did not match", and the difference between those two sentences is the whole
+  job.
+
+  When counters are ambiguous because several rules could explain the same drop,
+  mark the traffic with `meta nftrace set 1` and watch `nft monitor trace`, which
+  prints every chain and rule the packet touched, in order.

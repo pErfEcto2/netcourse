@@ -1,0 +1,231 @@
+- id: m01.q01
+  type: mcq
+  difficulty: 2
+  tags: [routing, tooling]
+  timebox_s: 60
+  prompt: >-
+    You must know which interface and which source address the kernel will use to
+    reach 10.20.2.10. Which command answers that in one step?
+  choices:
+    a: "ip route show"
+    b: "ip route get 10.20.2.10"
+    c: "ping -c1 10.20.2.10"
+    d: "traceroute 10.20.2.10"
+  answer: {kind: choice, value: b}
+  hints:
+    - "One of these asks the kernel to make the decision rather than showing you the raw data to decide yourself."
+    - "The routing table is input to a decision. You want the output of the decision, including the chosen source address."
+    - "`ip route get <dst>` prints the selected route, the outgoing device and the src address the kernel would stamp on the packet."
+  solution: |
+    ip route get 10.20.2.10
+
+    Output looks like:
+      10.20.2.10 via 10.20.1.1 dev eth0 src 10.20.1.50 uid 0
+
+    That names the next hop, the interface and the source address in one line.
+  explain: >-
+    `ip route show` makes you simulate longest prefix match by eye, and it cannot
+    tell you the source address. `ip route get` asks the kernel to do it.
+
+- id: m01.q02
+  type: numeric
+  difficulty: 2
+  tags: [icmp, ttl]
+  timebox_s: 90
+  given: |
+    $ ping -c1 10.20.2.10
+    64 bytes from 10.20.2.10: icmp_seq=1 ttl=63 time=0.049 ms
+  prompt: >-
+    Linux starts a reply at TTL 64. How many routers did this reply cross on its
+    way back to you?
+  answer:
+    kind: numeric
+    fields:
+      hops: {value: "1", tolerance: 0}
+  hints:
+    - "Each router that forwards a packet changes one field in the IP header."
+    - "The field is TTL, and every hop decrements it by exactly one."
+    - "The sender started at 64, you received 63, so 64 minus 63 hops were crossed."
+  solution: |
+    1 hop.
+
+    64 (Linux initial TTL) - 63 (received) = 1 router forwarded this reply.
+    A reply from a host on your own segment arrives with ttl=64.
+  explain: >-
+    Common initial TTLs: Linux and macOS 64, Windows 128, many network devices 255.
+    Reading the TTL is often faster than traceroute, and it still works when
+    traceroute is filtered.
+
+- id: m01.q03
+  type: mcq
+  difficulty: 3
+  tags: [netfilter, nat]
+  timebox_s: 90
+  prompt: >-
+    Why must destination NAT happen in PREROUTING rather than in POSTROUTING?
+  choices:
+    a: "Because PREROUTING runs first and earlier is always faster"
+    b: "Because rewriting the destination changes where the packet gets routed, so it must happen before the routing decision"
+    c: "Because POSTROUTING cannot modify IP headers"
+    d: "Because conntrack only records packets seen in PREROUTING"
+  answer: {kind: choice, value: b}
+  hints:
+    - "Think about what the routing decision uses as its input."
+    - "The routing decision reads the destination address. DNAT changes the destination address."
+    - "If you rewrote the destination after routing, the packet would already be heading to the old destination."
+  solution: |
+    Rewriting the destination changes the routing outcome, so it has to happen
+    before the routing decision.
+
+    The mirror image applies to SNAT: the source address you want depends on which
+    interface the packet leaves by, and that is only known after routing. So SNAT
+    belongs in POSTROUTING.
+  explain: >-
+    This single fact explains the hook priorities you will meet in the firewall
+    module, and why a DNAT rule in the wrong chain silently does nothing.
+
+- id: m01.q04
+  type: fill
+  difficulty: 2
+  tags: [routing, sysctl]
+  timebox_s: 60
+  prompt: >-
+    Your router node has correct addresses and correct routes on every side, but
+    packets are not forwarded between its interfaces and nothing is logged. Which
+    sysctl do you check first? Give the full name.
+  answer:
+    kind: exact
+    value: "net.ipv4.ip_forward"
+    accept: ["ip_forward", "net.ipv4.ip_forward=1", "/proc/sys/net/ipv4/ip_forward"]
+  hints:
+    - "The box is behaving like a host, not a router. Something has to grant it permission to be a router."
+    - "It is a sysctl under the net.ipv4 tree, and it defaults to 0."
+    - "net.ipv4.___________ , the switch that turns a Linux host into a router."
+  solution: |
+    net.ipv4.ip_forward
+
+    Check it with:  sysctl net.ipv4.ip_forward
+    Set it with:    sysctl -w net.ipv4.ip_forward=1
+
+    IPv6 has its own knob: net.ipv6.conf.all.forwarding
+  explain: >-
+    It defaults to 0 and drops silently, with no counter and no log line, which is
+    exactly why it costs people so much time.
+
+- id: m01.q05
+  type: mcq
+  difficulty: 3
+  tags: [netfilter]
+  timebox_s: 90
+  prompt: >-
+    A packet arrives at your router destined for a host on the other side. Which
+    netfilter chain does it pass through?
+  choices:
+    a: "INPUT, then FORWARD"
+    b: "FORWARD only, never INPUT"
+    c: "INPUT only"
+    d: "PREROUTING, INPUT, FORWARD and POSTROUTING in turn"
+  answer: {kind: choice, value: b}
+  hints:
+    - "INPUT and FORWARD are alternatives, not a sequence. The routing decision picks one."
+    - "INPUT is for packets addressed to this machine. Transit traffic is not addressed to this machine."
+    - "A forwarded packet goes PREROUTING, routing decision, FORWARD, POSTROUTING. It never enters INPUT."
+  solution: |
+    FORWARD only.
+
+    Full path for transit traffic:
+      PREROUTING -> [routing decision] -> FORWARD -> POSTROUTING
+
+    INPUT is reached only when the routing decision concludes that the packet is
+    addressed to this machine.
+  explain: >-
+    This is why a rule written in INPUT to control traffic passing through a router
+    looks correct in the ruleset and never matches a single packet.
+
+- id: m01.q06
+  type: predict_output
+  difficulty: 3
+  tags: [routing, tooling]
+  timebox_s: 120
+  given: |
+    $ ip -br addr
+    lo       UNKNOWN  127.0.0.1/8
+    eth0     UP       10.20.1.50/24
+    $ ip route
+    10.20.1.0/24 dev eth0 proto kernel scope link src 10.20.1.50
+  prompt: >-
+    There is no default route. What does `ping 8.8.8.8` print, and why?
+  answer:
+    kind: regex
+    value: "(unreachable|network is unreachable|no route)"
+  hints:
+    - "Look for a route that could possibly match 8.8.8.8 in that table."
+    - "The only route covers 10.20.1.0/24. There is no 0.0.0.0/0 entry to fall back on."
+    - "When no route matches at all, the kernel rejects the packet locally before it is ever sent."
+  solution: |
+    ping: connect: Network is unreachable
+
+    The kernel finds no matching route, so it fails immediately in the local socket
+    call. Nothing is transmitted. `ip route get 8.8.8.8` gives the same verdict
+    without sending anything.
+  explain: >-
+    "Network is unreachable" is a local verdict from your own kernel. It is very
+    different from a timeout, which means the packet left and nothing came back.
+    Learning to separate those two saves hours.
+
+- id: m01.q07
+  type: order_steps
+  difficulty: 3
+  tags: [netfilter]
+  timebox_s: 120
+  prompt: >-
+    Put the stages in the order a forwarded packet meets them.
+  steps:
+    a: "POSTROUTING"
+    b: "the routing decision"
+    c: "PREROUTING"
+    d: "FORWARD"
+  answer: {kind: order, value: ["c", "b", "d", "a"]}
+  hints:
+    - "Two of these are named for their position relative to a third thing. That third thing is the anchor."
+    - "PREROUTING is before the routing decision, POSTROUTING is after everything else."
+    - "PREROUTING, routing decision, FORWARD, POSTROUTING. Answer as: c b d a"
+  solution: |
+    c b d a
+
+    PREROUTING -> routing decision -> FORWARD -> POSTROUTING
+
+    DNAT hooks into the first, SNAT into the last, and filtering for transit
+    traffic into FORWARD.
+  explain: >-
+    Memorise this spine now. Every rule you write in the firewall module attaches
+    to one of these four points.
+
+- id: m01.q08
+  type: mcq
+  difficulty: 2
+  tags: [tooling, veth]
+  timebox_s: 60
+  prompt: >-
+    In a lab node you run `ip -br link` and see `eth0@if29`. What is `if29`?
+  choices:
+    a: "The VLAN id assigned to eth0"
+    b: "The interface index of the other end of the veth pair, in another namespace"
+    c: "The MTU of the link"
+    d: "The number of packets queued on the interface"
+  answer: {kind: choice, value: b}
+  hints:
+    - "A veth is a cable with two ends. This notation is about the other end."
+    - "The number is an interface index, not a size or a tag."
+    - "eth0@if29 means: this is eth0, and its peer is interface index 29, which lives in a different network namespace."
+  solution: |
+    It is the ifindex of the peer end of the veth pair, which sits in another
+    network namespace.
+
+    You can follow it from the host:
+      ip -br link | grep '^29:'
+    or read the peer index directly:
+      ip -d link show eth0
+  explain: >-
+    This is how you trace which container is on the other side of a cable, which
+    matters the moment a lab has more than two nodes.

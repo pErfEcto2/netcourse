@@ -1,0 +1,97 @@
+id: m09.lab.guided
+kind: guided
+title: Build a VLAN-aware bridge one step at a time
+difficulty: 3
+timebox_s: 1800
+entry: sw
+tags: [vlan, bridge, 8021q]
+seed_vars:
+  octet: octet
+  vlan_a: "int:10-99"
+  vlan_b: "int:100-199"
+prompt: |
+  Four nodes. sw is an empty box with three cables in it and nothing configured.
+  You are going to turn it into a switch.
+
+      h1  eth0 --- eth0 [ sw ] eth2 --- eth0  h3   (trunk host)
+      h2  eth0 --- eth1
+
+      VLAN {{vlan_a}}   10.{{octet}}.{{vlan_a}}.0/24    h1 is .11, h3 is .13
+      VLAN {{vlan_b}}   10.{{octet}}.{{vlan_b}}.0/24    h2 is .12, h3 is .13
+
+  h1 and h2 are plain hosts with plain addresses and no idea VLANs exist. h3 is
+  already the host end of a trunk: it has eth0.{{vlan_a}} and eth0.{{vlan_b}}
+  built for you, and no address on eth0 itself.
+
+  Both h1 and h2 have an on-link route to the other host's subnet, so if your
+  VLANs leak they will reach each other. They must not.
+
+  Work on sw. Verify each step before you start the next one.
+
+  Step 1. Create br0 as a bridge with VLAN filtering switched on, and bring it up.
+  Step 2. Make eth0, eth1 and eth2 ports of br0, and make sure all three are up.
+  Step 3. Turn eth0 into an access port in VLAN {{vlan_a}} and eth1 into an access
+          port in VLAN {{vlan_b}}. Neither may be left in VLAN 1.
+  Step 4. Turn eth2 into a trunk carrying VLAN {{vlan_a}} and VLAN {{vlan_b}},
+          both tagged.
+
+  Then prove it: h1 reaches 10.{{octet}}.{{vlan_a}}.13, h2 reaches
+  10.{{octet}}.{{vlan_b}}.13, and h1 cannot reach 10.{{octet}}.{{vlan_b}}.12.
+steps:
+  - {id: bridge,     title: "br0 exists on sw with VLAN filtering on"}
+  - {id: ports,      title: "eth0, eth1 and eth2 are ports of br0"}
+  - {id: access,     title: "eth0 is access VLAN {{vlan_a}}, eth1 is access VLAN {{vlan_b}}"}
+  - {id: trunk,      title: "eth2 carries both VLANs tagged"}
+  - {id: reach-a,    title: "h1 reaches h3 on VLAN {{vlan_a}}"}
+  - {id: reach-b,    title: "h2 reaches h3 on VLAN {{vlan_b}}"}
+  - {id: isolated,   title: "h1 cannot reach h2"}
+hints:
+  - "A switch does two separate jobs here. First it has to be told to look at VLAN tags at all, and only then does membership per port mean anything."
+  - "Two commands do everything: `ip link` builds the bridge and attaches ports, `bridge vlan` sets membership. Read your work back with `bridge vlan show`, which prints one block per port."
+  - "ip link add br0 type bridge vlan_filtering 1 ; ip link set eth0 master br0 ; bridge vlan del dev eth0 vid 1 ; bridge vlan add dev eth0 vid {{vlan_a}} pvid untagged . Now work out what eth1 and eth2 need."
+solution: |
+  Everything happens on sw.
+
+  Step 1, the bridge. Without vlan_filtering the rest is decoration:
+
+    ip link add br0 type bridge vlan_filtering 1
+    ip link set br0 up
+
+  Step 2, the ports:
+
+    for i in eth0 eth1 eth2; do ip link set $i master br0; ip link set $i up; done
+
+  Step 3, the two access ports. A freshly enslaved port is an untagged PVID member
+  of VLAN 1, so remove that before you add the real VLAN:
+
+    bridge vlan del dev eth0 vid 1
+    bridge vlan add dev eth0 vid {{vlan_a}} pvid untagged
+    bridge vlan del dev eth1 vid 1
+    bridge vlan add dev eth1 vid {{vlan_b}} pvid untagged
+
+  `pvid` classifies untagged arrivals into that VLAN. `untagged` strips the tag on
+  the way out. An access port needs both.
+
+  Step 4, the trunk. No pvid, no untagged, so the tag stays on:
+
+    bridge vlan add dev eth2 vid {{vlan_a}}
+    bridge vlan add dev eth2 vid {{vlan_b}}
+    bridge vlan show
+
+  Prove it from the hosts:
+
+    h1: ping -c2 10.{{octet}}.{{vlan_a}}.13     works
+    h2: ping -c2 10.{{octet}}.{{vlan_b}}.13     works
+    h1: ping -c2 10.{{octet}}.{{vlan_b}}.12     times out, and should
+
+  And on the wire, from h3:
+
+    tcpdump -nne -i eth0 vlan        tagged, both ids
+    tcpdump -nne -i eth0.{{vlan_a}}  the same traffic with the tag already stripped
+explain: |
+  Three settings decide everything on a VLAN-aware bridge, and each one fails in a
+  different way. vlan_filtering off means no separation at all while the config
+  reads correctly. A missing pvid means untagged traffic from the host lands in
+  VLAN 1 instead of the VLAN you meant. A vid missing from the trunk means one
+  VLAN works and the other is a black hole. You will meet all three again in the
+  break-fix lab, so learn what each one looks like in `bridge vlan show` now.

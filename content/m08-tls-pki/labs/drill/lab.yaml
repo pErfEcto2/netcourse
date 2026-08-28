@@ -1,0 +1,115 @@
+id: m08.lab.drill
+kind: drill
+title: The certificate was fine on Friday
+difficulty: 4
+timebox_s: 1800
+entry: h1
+tags: [tls, pki, mtls, troubleshooting]
+seed_vars:
+  octet: octet
+  port: "port:8000-8999"
+  host: "choice:orbit|ledger|harbor|beacon|quarry"
+  fault: "choice:chain|san|expired|notyet|roottrust|clientca"
+prompt: |
+  Two nodes. srv serves one site on port {{port}} and it worked on Friday.
+
+      h1 --------- srv
+      10.{{octet}}.1.10   10.{{octet}}.1.20
+
+  Both nodes resolve {{host}}.lab.internal to 10.{{octet}}.1.20. There are two
+  entry points, and one of them wants a client certificate:
+
+      curl https://{{host}}.lab.internal:{{port}}/
+      curl --cert /lab/ca/client.crt --key /lab/ca/client.key \
+           https://{{host}}.lab.internal:{{port}}/admin/
+
+  At least one of those is failing now. The PKI on disk is:
+
+      /lab/ca/root.crt      root CA, in h1's trust store
+      /lab/ca/issuing.crt   issuing CA, signed by the root, holds issuing.key
+      /lab/ca/leaf.csr      the request the served certificate was made from
+      /lab/ca/leaf.ext      the extension file used when it was signed
+      /lab/ca/client.crt    the client certificate h1 presents, issued by the root
+      /lab/srv/fullchain.crt  what nginx serves
+      /lab/nginx.conf         the running config
+      /lab/restart-nginx.sh   restart and wait for port {{port}}
+
+  Rules for the repair:
+    - The root CA and the issuing CA are sound. Do not replace them. The grader
+      pins the root that was in service.
+    - Do not turn verification off, on either side. No -k, no --insecure, no
+      removing client certificate checking from the admin path.
+    - Trust the root only. Adding the leaf or the issuing CA to a trust store is
+      not a fix.
+
+  Before you change anything, write down which of the four checks a client makes
+  is failing, and on which side. You will be asked for it if you open the hints.
+hints:
+  - "A client accepts a certificate only when four things hold at once: the chain reaches something the client already trusts, the name it asked for is in the certificate, the moment of the check falls inside the validity window, and the certificate is allowed to be used this way. A mutual endpoint runs the same four questions in the opposite direction, with an authority the server picked. Decide which question is failing, and which side is asking it, before you touch a file."
+  - "`openssl s_client` with `-servername` and `-showcerts` shows what the server really sends, including how many certificates. `openssl x509 -noout -subject -dates -ext subjectAltName` reads any one of them. `openssl verify -CAfile ... -untrusted ...` replays the client decision offline so you can change one input at a time. `date -u` on both nodes settles whether the clock is the odd one out. On the server side the served chain is a file, and the CA used for client certificates is a directive in /lab/nginx.conf."
+  - "Count first: `openssl s_client -connect 10.{{octet}}.1.20:{{port}} -servername {{host}}.lab.internal -showcerts </dev/null 2>/dev/null | grep -c 'BEGIN CERTIFICATE'` should be 2. To reissue the leaf: `openssl x509 -req -in /lab/ca/leaf.csr -CA /lab/ca/issuing.crt -CAkey /lab/ca/issuing.key -CAcreateserial -days 397 -extfile /lab/ca/leaf.ext -out /lab/ca/leaf.crt`, then rebuild /lab/srv/fullchain.crt as leaf followed by issuing and run /lab/restart-nginx.sh. Read /lab/ca/leaf.ext before you sign with it. If the failure is on h1 instead, the root belongs in /usr/local/share/ca-certificates/ with a .crt name, followed by update-ca-certificates."
+solution: |
+  Bisect the same way every time. Do not guess from the curl error alone.
+
+    # 1. what does the server actually send
+    openssl s_client -connect 10.{{octet}}.1.20:{{port}} \
+      -servername {{host}}.lab.internal -showcerts </dev/null 2>/dev/null \
+      | grep -c "BEGIN CERTIFICATE"          # 2 is correct here, 1 means the
+                                             # issuing CA was dropped
+
+    # 2. what does that certificate claim
+    openssl s_client -connect 10.{{octet}}.1.20:{{port}} \
+      -servername {{host}}.lab.internal </dev/null 2>/dev/null \
+      | openssl x509 -noout -subject -dates -ext subjectAltName
+
+    # 3. is it the clock or the certificate
+    date -u
+
+    # 4. does h1 hold the root at all
+    grep -c "BEGIN CERT" /etc/ssl/certs/ca-certificates.crt
+    openssl verify -CAfile /lab/ca/root.crt -untrusted /lab/ca/issuing.crt served.pem
+
+    # 5. which CA will the server accept clients from
+    openssl s_client -connect 10.{{octet}}.1.20:{{port}} \
+      -servername {{host}}.lab.internal </dev/null 2>&1 \
+      | grep -A2 "Acceptable client certificate CA names"
+
+  The six faults and their repairs:
+
+    only 1 certificate served
+      cat /lab/ca/leaf.crt /lab/ca/issuing.crt > /lab/srv/fullchain.crt
+      /lab/restart-nginx.sh
+
+    SAN names the wrong host
+      fix subjectAltName in /lab/ca/leaf.ext, then reissue and rebuild the chain
+
+    notAfter in the past, or notBefore in the future, while date -u is right and
+    other endpoints verify
+      reissue from the same CSR with correct dates, then rebuild the chain
+
+    h1 has no root
+      cp /lab/ca/root.crt /usr/local/share/ca-certificates/lab-root.crt
+      update-ca-certificates
+
+    the admin path refuses a good client certificate
+      the server is checking against the wrong CA. Point
+      ssl_client_certificate at /lab/ca/root.crt in /lab/nginx.conf and restart.
+
+  Reissue, in full:
+
+    openssl x509 -req -in /lab/ca/leaf.csr \
+      -CA /lab/ca/issuing.crt -CAkey /lab/ca/issuing.key -CAcreateserial \
+      -days 397 -extfile /lab/ca/leaf.ext -out /lab/ca/leaf.crt
+    cat /lab/ca/leaf.crt /lab/ca/issuing.crt > /lab/srv/fullchain.crt
+    /lab/restart-nginx.sh
+explain: |
+  Six faults, and from the client they produce four error strings between them.
+  "unable to get local issuer certificate" covers both the missing issuing CA and
+  the missing root, and those live on opposite sides of the wire. That is the
+  reason for the order above: read what the server sends before you read what the
+  client trusts, because one command separates two faults that read the same.
+
+  Dates deserve the same discipline. "Not yet valid" and "has expired" say
+  nothing about whether the certificate or the clock is wrong. One endpoint
+  failing on dates points at the certificate. Every endpoint failing at once
+  points at the clock, and reissuing then wastes an afternoon.

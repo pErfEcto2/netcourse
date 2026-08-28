@@ -1,0 +1,73 @@
+id: m05.lab.guided
+kind: guided
+title: Find the smallest link on the path
+difficulty: 2
+timebox_s: 1500
+entry: h1
+tags: [mtu, pmtud, icmp, ping]
+seed_vars:
+  octet: octet
+  mtu: "choice:1300|1340|1380|1420"
+prompt: |
+  h1 sits on a normal 1500-byte ethernet. Somewhere ahead of it the path gets
+  narrower, and nobody wrote down where or by how much.
+
+      h1 ---- eth0 [ r1 ] eth1 ---- h2
+      10.{{octet}}.1.10   10.{{octet}}.2.1   10.{{octet}}.2.10
+
+  Ping works. Large packets do not. Measure the path instead of guessing at it.
+
+  Step 1. Find the largest -s value that reaches h2 with the Don't Fragment bit
+          set. Write that number, alone, into /lab/maxsize.txt.
+  Step 2. Make h1 learn the path MTU, so that `ip route get 10.{{octet}}.2.10`
+          reports it from the route cache.
+  Step 3. Capture the router's complaint into /lab/icmp.pcap. The file must
+          contain the ICMP message that carries the MTU.
+
+  Do not change any interface MTU and do not pin an MTU on a route by hand. The
+  point is to discover the number, not to declare it.
+steps:
+  - {id: maxsize, title: "/lab/maxsize.txt holds the largest -s that crosses with DF"}
+  - {id: cache,   title: "h1's route cache holds the learned path MTU for h2"}
+  - {id: icmp,    title: "/lab/icmp.pcap holds the fragmentation needed message"}
+  - {id: intact,  title: "no interface MTU and no route MTU were changed by hand"}
+hints:
+  - "A packet that is too big for a link is either chopped up or refused. Forbid the chopping and the refusal becomes information: which router refused, and what size it wanted."
+  - "ping -M do sets the bit that forbids fragmentation, and -s sets the payload size. Bisect between a size that works and one that does not. The router's answer is an ICMP message, so tcpdump with an icmp filter catches it, and ip route get shows what the kernel did with it."
+  - "Try ping -M do -s 1472, then halve, then narrow until one size works and the next fails. Keep tcpdump -ni eth0 -w /lab/icmp.pcap icmp running while you do it, then read ip route get 10.{{octet}}.2.10 and look for the mtu field on the cache line."
+solution: |
+  Bisect from the top. On h1:
+
+    ping -M do -s 1472 -c1 10.{{octet}}.2.10
+    From 10.{{octet}}.1.1 icmp_seq=1 Frag needed and DF set (mtu = {{mtu}})
+
+  The first answer already names the number, but confirm it by finding the edge:
+
+    ping -M do -s $(( {{mtu}} - 28 )) -c1 10.{{octet}}.2.10     # replies
+    ping -M do -s $(( {{mtu}} - 27 )) -c1 10.{{octet}}.2.10     # fails
+
+    echo $(( {{mtu}} - 28 )) > /lab/maxsize.txt
+
+  The 28 is 20 bytes of IPv4 header plus 8 of ICMP. Now look at what the kernel
+  did with the router's message:
+
+    ip route get 10.{{octet}}.2.10
+    10.{{octet}}.2.10 via 10.{{octet}}.1.1 dev eth0 src 10.{{octet}}.1.10
+        cache expires 597sec mtu {{mtu}}
+
+  And catch the message itself:
+
+    tcpdump -ni eth0 -s0 -w /lab/icmp.pcap icmp
+    ping -M do -s 1472 -c2 10.{{octet}}.2.10
+
+    tshark -r /lab/icmp.pcap -Y 'icmp.type==3 && icmp.code==4' \
+      -T fields -e ip.src -e icmp.mtu
+    10.{{octet}}.1.1   {{mtu}}
+explain: |
+  Three things happened and they are worth separating. A router dropped a packet
+  it could not forward. It reported that as ICMP type 3 code 4 with the MTU in
+  it. Your kernel believed the report and cached it against that destination,
+  which is why the second attempt fails locally with "message too long" instead
+  of going out and dying again. Every one of those three steps is something a
+  firewall can break, and the next lab is what happens when the middle one is
+  broken.

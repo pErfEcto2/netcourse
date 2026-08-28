@@ -1,0 +1,11 @@
+nodes:
+  cli: {}
+  res: {}
+  auth: {}
+segments:
+  lan:
+    members:
+      cli: "10.{{octet}}.3.10/24"
+      res: "10.{{octet}}.3.53/24"
+      auth: "10.{{octet}}.3.54/24"
+entry: cli

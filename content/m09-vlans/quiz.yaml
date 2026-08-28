@@ -1,0 +1,416 @@
+- id: m09.q01
+  type: mcq
+  difficulty: 2
+  tags: [8021q, framing]
+  timebox_s: 60
+  prompt: >-
+    Where does an 802.1Q tag sit in an Ethernet frame, and what marks its presence?
+  choices:
+    a: "At the very front of the frame, before the destination MAC, marked by TPID 0x0800"
+    b: "Four bytes straight after the source MAC, marked by TPID 0x8100"
+    c: "Inside the IP header options, marked by a VLAN option type"
+    d: "In the last four bytes of the frame, next to the FCS"
+  answer: {kind: choice, value: b}
+  hints:
+    - "A receiver has to know a tag is there before it can read anything after it, so the tag cannot be at the end."
+    - "The marker takes the place of the EtherType field, and the tag adds four bytes to the frame."
+    - "It goes after the two address fields and before the EtherType, and the value that announces it is 0x____."
+  solution: |
+    Four bytes straight after the source MAC, announced by TPID 0x8100.
+
+    Layout:
+      dst MAC | src MAC | 0x8100 | PCP DEI VID | EtherType | payload | FCS
+
+    The real EtherType (0x0800 for IPv4, 0x0806 for ARP) is pushed four bytes to
+    the right. QinQ (802.1ad) uses 0x88a8 for the outer tag.
+  explain: >-
+    This position is why the tag is a layer 2 thing that costs four bytes of frame,
+    and why a device that does not understand 0x8100 sees a malformed frame rather
+    than an IP packet.
+
+- id: m09.q02
+  type: numeric
+  difficulty: 2
+  tags: [8021q, framing]
+  timebox_s: 90
+  prompt: >-
+    The VID field in an 802.1Q tag has a fixed width. How many bits is it, and how
+    many VLAN ids can you actually assign to a VLAN once the reserved values are
+    taken out?
+  answer:
+    kind: numeric
+    fields:
+      vid_bits: {value: "12", tolerance: 0}
+      usable_vlans: {value: "4094", tolerance: 0}
+  hints:
+    - "The tag is four bytes. Two of them are the marker, and the rest is shared between priority, one flag bit and the id."
+    - "Sixteen bits are split three for PCP, one for DEI, and the remainder for the id. Two id values are spoken for."
+    - "16 - 3 - 1 = ____ bits, so 2 to that power values, minus the two reserved ones (0 and the all-ones value)."
+  solution: |
+    12 bits, 4094 usable ids.
+
+    2^12 = 4096 values. VID 0 means "priority tag only, no VLAN" and VID 4095 is
+    reserved, which leaves 1 to 4094. VLAN 1 is usable but you should not use it,
+    because it is the default on nearly every switch.
+  explain: >-
+    4094 sounds like plenty until you build a multi-tenant network. That ceiling is
+    the reason VXLAN exists, with its 24-bit VNI.
+
+- id: m09.q03
+  type: mcq
+  difficulty: 2
+  tags: [access, trunk]
+  timebox_s: 60
+  prompt: >-
+    A server is plugged into an access port in VLAN 30. What does the server's NIC
+    see, and what does the switch do to the frames?
+  choices:
+    a: "The NIC sees tagged frames, and the switch leaves the tag alone in both directions"
+    b: "The NIC sees untagged frames. On ingress the switch applies the port PVID, on egress it strips the tag"
+    c: "The NIC sees untagged frames, and the switch rewrites the source MAC to encode the VLAN"
+    d: "The NIC sees tagged frames on ingress only, because egress tagging is a trunk feature"
+  answer: {kind: choice, value: b}
+  hints:
+    - "The point of an access port is that the device behind it needs no VLAN configuration at all."
+    - "Two separate settings do this: one decides which VLAN untagged arrivals join, the other decides whether the tag survives on the way out."
+    - "Ingress uses the port's P___, egress s_____ the tag, and the server stays unaware."
+  solution: |
+    The server sees plain untagged Ethernet.
+
+    Ingress: an untagged frame is classified into the port's PVID, VLAN 30 here.
+    Egress: the frame is sent untagged, so the tag never reaches the server.
+
+    On a Linux VLAN-aware bridge both halves are one command:
+      bridge vlan add dev eth0 vid 30 pvid untagged
+    where `pvid` is the ingress half and `untagged` is the egress half.
+  explain: >-
+    Because the server is unaware, an access port with the wrong PVID moves a host
+    into the wrong VLAN with nothing to see on the host at all.
+
+- id: m09.q04
+  type: fill
+  difficulty: 3
+  tags: [bridge, linux]
+  timebox_s: 90
+  prompt: >-
+    You built a Linux bridge, enslaved three ports and added VLAN memberships with
+    `bridge vlan add`, but every host still reaches every other host. Which bridge
+    option did you leave at its default? Give the option name.
+  answer:
+    kind: exact
+    value: "vlan_filtering"
+    accept:
+      - "vlan_filtering 1"
+      - "vlan_filtering=1"
+      - "vlan filtering"
+      - "type bridge vlan_filtering 1"
+  hints:
+    - "The VLAN memberships you added are being recorded and then ignored. Something has to switch the whole feature on."
+    - "It is an option on the bridge device itself, not on the ports, and it defaults to 0."
+    - "ip link add br0 type bridge ______________ 1"
+  solution: |
+    vlan_filtering
+
+    Set it at creation:
+      ip link add br0 type bridge vlan_filtering 1
+    or afterwards:
+      ip link set dev br0 type bridge vlan_filtering 1
+
+    With it at 0 the bridge is a plain dumb switch: it records what you put in the
+    VLAN table and forwards every frame to every port regardless.
+  explain: >-
+    This is the classic false pass. The configuration reads correctly, `bridge vlan
+    show` looks right, and there is no separation whatsoever.
+
+- id: m09.q05
+  type: predict_output
+  difficulty: 2
+  tags: [tcpdump, capture]
+  timebox_s: 90
+  given: |
+    You are capturing on the trunk side of a switch. Every frame on this link
+    carries an 802.1Q tag.
+
+    $ tcpdump -nn -i eth0 -c 2
+    16:04:11.283 IP 10.7.10.11 > 10.7.10.13: ICMP echo request, id 1, seq 1, length 64
+    16:04:11.283 IP 10.7.10.13 > 10.7.10.11: ICMP echo reply, id 1, seq 1, length 64
+  prompt: >-
+    Nothing in that output mentions a VLAN. Which single flag do you add to see the
+    tags, and what does it print that was missing?
+  answer:
+    kind: regex
+    value: '-e[\s\S]*(vlan|802\.1q|tag|link.?layer|ethernet header|mac)'
+  hints:
+    - "The tag lives in the frame header, and by default the tool summarises from the IP layer up."
+    - "One tcpdump flag turns on printing of the link layer header for every packet."
+    - "tcpdump -nn__ -i eth0, and the extra output starts with the MAC addresses and then the ____ id."
+  solution: |
+    Add -e.
+
+      tcpdump -nne -i eth0
+
+    Now each line starts with the link layer header:
+
+      16:04:11.283 aa:1c:.. > aa:2d:.., ethertype 802.1Q (0x8100), length 102:
+          vlan 10, p 0, ethertype IPv4, 10.7.10.11 > 10.7.10.13: ICMP echo request
+
+    The tag was always on the wire. Without -e tcpdump never showed it.
+  explain: >-
+    People conclude a trunk is not tagging because they captured without -e. Pair
+    -e with the `vlan` filter primitive when you want tagged frames only.
+
+- id: m09.q06
+  type: pcap
+  difficulty: 3
+  tags: [capture, qinq, security]
+  timebox_s: 180
+  given: |
+    A capture taken on a trunk link ships with this module:
+
+        content/m09-vlans/assets/802.1q-trunk.pcap
+
+    Read it with tshark. This prints one line per tagged frame, and a frame that
+    carries more than one tag prints its ids comma separated:
+
+        tshark -r content/m09-vlans/assets/802.1q-trunk.pcap \
+               -Y vlan -T fields -e frame.number -e vlan.id
+  prompt: >-
+    Exactly one frame in this capture is double tagged. Give its two VLAN ids,
+    outer tag first, separated by a space.
+  answer:
+    kind: regex
+    value: '(^|\D)10\D+20(\D|$)'
+  hints:
+    - "Every other frame in the file carries one tag. You are looking for the odd one out, and its shape gives it away."
+    - "The vlan.id field appears once per tag, so a double tagged frame yields two values on one line. Filter or sort on that."
+    - "Run the tshark line in the brief and look for the row whose id column contains a comma. The first number is the outer tag."
+  solution: |
+    Outer 10, inner 20.
+
+    Find it directly:
+      tshark -r content/m09-vlans/assets/802.1q-trunk.pcap \
+             -T fields -e frame.number -e vlan.id | grep ,
+      26    10,20
+
+    tshark lists the tags in wire order, so the first id is the outer tag, the one
+    a switch reads first. Confirm the layering with:
+      tshark -r ...pcap -V -Y "frame.number == 26" | grep -i "802.1Q"
+  explain: >-
+    This is the shape of a VLAN hopping attempt. A switch pops the outer tag, and if
+    that outer id matches the trunk's native VLAN, the frame travels on with the
+    inner tag intact and lands in a VLAN the sender was never allowed to reach.
+
+- id: m09.q07
+  type: pcap
+  difficulty: 2
+  tags: [capture, trunk]
+  timebox_s: 150
+  given: |
+    The same trunk capture:
+
+        content/m09-vlans/assets/802.1q-trunk.pcap
+
+    Useful starting points:
+
+        tshark -r <file> -Y vlan -T fields -e vlan.id | sort -u
+        tshark -r <file> -Y "not vlan"
+  prompt: >-
+    Which VLAN ids are tagged on this trunk? List them lowest first, separated by a
+    space.
+  answer:
+    kind: regex
+    value: '(^|\D)10\D+20(\D|$)'
+  hints:
+    - "A trunk carries several broadcast domains over one cable, and the tag is the only thing separating them. Count the distinct ids you find."
+    - "The vlan.id field holds the id. Ask tshark for that field only, then reduce the list to unique values."
+    - "tshark -r <file> -Y vlan -T fields -e vlan.id | sort -u gives you the answer in two lines. Read them lowest first."
+  solution: |
+    10 and 20.
+
+      tshark -r 802.1q-trunk.pcap -Y vlan -T fields -e vlan.id | sort -u
+      10
+      10,20
+      20
+
+    The 10,20 row is the single double tagged frame, so the distinct ids carried on
+    this trunk are 10 and 20. The capture also holds untagged frames, which belong
+    to the native VLAN and carry no id at all.
+  explain: >-
+    Untagged frames on a trunk are not a bug on their own. They are the native VLAN.
+    They become a bug when the two ends of the trunk disagree about which id that is.
+
+- id: m09.q08
+  type: order_steps
+  difficulty: 3
+  tags: [access, trunk, framing]
+  timebox_s: 120
+  prompt: >-
+    h1 is on an access port in VLAN 10. It pings a trunked host that holds VLAN 10
+    on eth0.10. Put the four events in the order they happen.
+  steps:
+    a: "The frame leaves the trunk port with an 802.1Q tag carrying VID 10"
+    b: "h1 sends an untagged frame into the access port"
+    c: "The bridge classifies the frame into VLAN 10, the PVID of the access port"
+    d: "eth0.10 on the trunked host removes the tag and hands the packet to the IP stack"
+  answer: {kind: order, value: ["b", "c", "a", "d"]}
+  hints:
+    - "Start at the host that has no VLAN configuration at all, and finish at the host that does."
+    - "Classification happens on ingress, tagging on egress, and removal at the far end by the VLAN subinterface."
+    - "Untagged in, classified by PVID, tagged out of the trunk, untagged again by the subinterface. Answer as four letters."
+  solution: |
+    b c a d
+
+    b  h1 sends untagged, because an access port hides VLANs from the host.
+    c  ingress classification stamps the port PVID, VLAN 10, on the frame.
+    a  egress on a trunk port keeps the tag, because the far end needs it.
+    d  eth0.10 strips the tag and the packet reaches the IP stack untagged.
+
+    The reverse path runs the same list backwards.
+  explain: >-
+    Each of the four steps is a place a fault can live: a wrong PVID at c, a VLAN
+    missing from the trunk at a, and a subinterface with the wrong id at d.
+
+- id: m09.q09
+  type: mcq
+  difficulty: 4
+  tags: [security, native-vlan]
+  timebox_s: 120
+  prompt: >-
+    A double tagging attack sends a frame with two tags from an access port. What
+    makes it work, and what stops it?
+  choices:
+    a: "It works when the attacker's access port PVID equals the trunk native VLAN. Not using VLAN 1 and giving the trunk an unused native VLAN stops it"
+    b: "It works whenever a trunk exists at all. Only disabling trunking stops it"
+    c: "It works because switches forward the inner tag first. Reversing the tag order stops it"
+    d: "It works only against routers doing inter-VLAN routing. A firewall rule stops it"
+  answer: {kind: choice, value: a}
+  hints:
+    - "The attack needs one tag to disappear silently somewhere along the path. Ask yourself which VLAN travels a trunk with no tag on it."
+    - "The relevant setting is the trunk's native VLAN, matched against the PVID of the port the attacker is plugged into."
+    - "When those two ids are the same, the first switch strips nothing and the second switch honours the remaining tag. Break the match and the attack dies."
+  solution: |
+    The attacker's access port PVID has to equal the native VLAN of the trunk.
+
+    The first switch treats the frame as untagged traffic for the native VLAN, so it
+    puts the frame on the trunk without adding anything. The outer tag the attacker
+    wrote is now the only tag. The next switch reads it and delivers the frame into
+    that VLAN.
+
+    Mitigations, in order of usefulness:
+      - do not use VLAN 1 for anything
+      - set the trunk native VLAN to an id no access port uses
+      - tag the native VLAN as well, so nothing untagged is accepted
+
+    The attack is one way. Replies come back in the victim VLAN and never reach the
+    attacker, which is still enough for spoofed writes and for reflection.
+  explain: >-
+    On Linux the same rule reads as: never leave a bridge port in VLAN 1 by accident.
+    That is what `bridge vlan del dev eth0 vid 1` is for.
+
+- id: m09.q10
+  type: numeric
+  difficulty: 3
+  tags: [mtu, framing]
+  timebox_s: 120
+  given: |
+    A host sends a full-size IP packet, 1500 bytes, across a link. tcpdump reports
+    frame lengths without the 4-byte FCS.
+  prompt: >-
+    How many bytes does tcpdump report for that frame when it is untagged, and how
+    many when it carries one 802.1Q tag?
+  answer:
+    kind: numeric
+    fields:
+      untagged_len: {value: "1514", tolerance: 0}
+      tagged_len: {value: "1518", tolerance: 0}
+  hints:
+    - "Start from the payload and add the Ethernet header. Then add the tag, which is the whole point of the question."
+    - "The Ethernet header without a tag is 6 plus 6 plus 2 bytes, and the tag adds four more."
+    - "1500 + 14 = ____ untagged, and that plus 4 = ____ tagged. Add another 4 for a second tag in QinQ."
+  solution: |
+    1514 untagged, 1518 tagged.
+
+    1500 payload + 6 dst + 6 src + 2 EtherType = 1514.
+    The tag inserts 4 bytes: 1518. QinQ adds a second tag: 1522.
+
+    Counting the 4-byte FCS as well, which tcpdump does not show, the same frames
+    are 1518, 1522 and 1526 on the wire. Either convention is fine as long as you
+    say which one you mean.
+  explain: >-
+    These four bytes are why a trunk between devices with a 1500 MTU can drop full
+    size tagged frames while small packets sail through. Linux tolerates the tag on
+    a 1500 MTU port, plenty of hardware does not.
+
+- id: m09.q11
+  type: mcq
+  difficulty: 3
+  tags: [bridge, linux, faults]
+  timebox_s: 90
+  prompt: >-
+    On a VLAN-aware bridge you run `bridge vlan add dev eth0 vid 10 untagged` and
+    forget the `pvid` keyword. eth0 is still an untagged member of VLAN 1. Where do
+    untagged frames from the host on eth0 end up?
+  choices:
+    a: "In VLAN 10, because that is the only VLAN you configured"
+    b: "In VLAN 1, because the port PVID was never changed"
+    c: "They are dropped, because the port has no PVID"
+    d: "In both VLAN 1 and VLAN 10, because the port is an untagged member of both"
+  answer: {kind: choice, value: b}
+  hints:
+    - "Membership and classification are two different things. You changed one of them."
+    - "The keyword you left out is the one that sets ingress classification. The port keeps whatever it had before."
+    - "A freshly enslaved bridge port starts life in VLAN ___, and nothing you typed moved it."
+  solution: |
+    VLAN 1.
+
+    `untagged` is the egress half: frames tagged 10 leave eth0 with the tag off.
+    `pvid` is the ingress half: it decides which VLAN untagged arrivals join. Without
+    it the port keeps the PVID it had, and a port that has been enslaved to a bridge
+    starts as an untagged PVID member of VLAN 1.
+
+    Check it, do not assume it:
+      bridge vlan show dev eth0
+
+    The fix is both halves plus a cleanup:
+      bridge vlan del dev eth0 vid 1
+      bridge vlan add dev eth0 vid 10 pvid untagged
+  explain: >-
+    This is the single most common Linux VLAN fault. The host can still be reached
+    on VLAN 1, so the port looks alive, and every host that made the same mistake
+    can talk to every other one across VLAN boundaries.
+
+- id: m09.q12
+  type: mcq
+  difficulty: 3
+  tags: [linux, subinterface, trunk]
+  timebox_s: 90
+  prompt: >-
+    You need one Linux box to hold addresses in VLAN 10 and VLAN 20 over a single
+    NIC plugged into a trunk port. Which mechanism is the right one?
+  choices:
+    a: "A VLAN-aware bridge with vlan_filtering 1 and two access ports"
+    b: "Two VLAN subinterfaces on the NIC, eth0.10 and eth0.20, each with its own address"
+    c: "Two secondary addresses on eth0, one per subnet"
+    d: "A macvlan child per VLAN"
+  answer: {kind: choice, value: b}
+  hints:
+    - "Ask what the box is being asked to be. It is an endpoint in two broadcast domains, not a device that moves frames between ports."
+    - "One of these mechanisms adds and removes tags on a single interface. The other builds a switch with ports."
+    - "ip link add link eth0 name eth0.__ type vlan id __, once per VLAN, then an address on each."
+  solution: |
+    Two VLAN subinterfaces.
+
+      ip link add link eth0 name eth0.10 type vlan id 10
+      ip addr add 10.7.10.13/24 dev eth0.10
+      ip link set eth0.10 up
+      ip link add link eth0 name eth0.20 type vlan id 20
+      ip addr add 10.7.20.13/24 dev eth0.20
+      ip link set eth0.20 up
+
+    eth0 itself stays available for untagged traffic, which is the trunk's native
+    VLAN. Extra addresses on eth0 would all be untagged and would land in that one
+    VLAN. A VLAN-aware bridge is the switch side of this picture, and this box is
+    not a switch.
+  explain: >-
+    Subinterface for a host, VLAN-aware bridge for a switch. Choosing the wrong one
+    is the usual reason a Linux VLAN setup half works.

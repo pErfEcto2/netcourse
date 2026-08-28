@@ -1,0 +1,22 @@
+# h1 and h2 hang off access ports, h3 is the host end of the trunk, sw is bare.
+# The learner builds the switch. Nothing on sw is configured.
+nodes:
+  h1: {}
+  h2: {}
+  h3:
+    sysctls:
+      net.ipv4.conf.all.arp_ignore: "1"
+      net.ipv4.conf.all.rp_filter: "1"
+  sw: {}
+links:
+  - {a: h1, b: sw, a_ip: "10.{{octet}}.{{vlan_a}}.11/24"}
+  - {a: h2, b: sw, a_ip: "10.{{octet}}.{{vlan_b}}.12/24"}
+  - {a: h3, b: sw}
+# Both hosts have an on-link route to the other VLAN's subnet. Nothing but the
+# VLAN configuration keeps them apart, which is what makes the isolation check real.
+routes:
+  h1:
+    - {to: "10.{{octet}}.{{vlan_b}}.0/24", dev: "eth0"}
+  h2:
+    - {to: "10.{{octet}}.{{vlan_a}}.0/24", dev: "eth0"}
+entry: sw

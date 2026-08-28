@@ -1,0 +1,79 @@
+id: m04.lab.guided
+kind: guided
+title: Both sides of the NAT
+difficulty: 2
+timebox_s: 1800
+entry: h1
+tags: [tcpdump, tshark, nat, placement]
+seed_vars:
+  octet: octet
+  port: "port:8000-8999"
+prompt: |
+  Three nodes. r1 masquerades the client network on its outside interface, so h2
+  never sees h1's address. h2 serves a file over HTTP.
+
+      h1 ---- eth0 [ r1 ] eth1 ---- h2
+      10.{{octet}}.1.10   10.{{octet}}.2.1   10.{{octet}}.2.10:{{port}}
+
+  Fetch it with:
+
+      curl -s -o /dev/null http://10.{{octet}}.2.10:{{port}}/report.bin
+
+  Something on h1 is also pinging h2 once a second. That noise is deliberate:
+  your captures must not contain it.
+
+  Step 1. On h1, turn the segmentation and receive offloads off on eth0.
+  Step 2. Capture the fetch on h1 eth0 into /lab/inside.pcap. TCP port {{port}}
+          only, nothing else in the file.
+  Step 3. Capture a second fetch on r1 eth1 into /lab/outside.pcap, same filter.
+          This is the far side of the NAT.
+  Step 4. Read the MSS out of the client SYN in inside.pcap with tshark, and
+          write that number, alone, into /lab/mss.txt.
+
+  Then compare the two files and see which address each one shows.
+steps:
+  - {id: offloads, title: "offloads are off on h1 eth0"}
+  - {id: inside,   title: "/lab/inside.pcap holds the pre-NAT flow, and only that flow"}
+  - {id: outside,  title: "/lab/outside.pcap holds the same flow post-NAT"}
+  - {id: mss,      title: "/lab/mss.txt holds the MSS from the client SYN"}
+hints:
+  - "Both files are the same connection seen from two places. One place is before the address is rewritten, the other is after. Everything else follows from picking the interface."
+  - "tcpdump writes with -w and takes the interface with -i. Its trailing argument is a capture filter, which is what keeps the pings out. tshark reads back with -r, filters with -Y and prints named fields with -T fields -e."
+  - "On h1: ethtool -K eth0 gso off tso off gro off , then tcpdump -ni eth0 -w /lab/inside.pcap 'tcp port {{port}}' while curl runs from another shell. On r1 the interface is eth1. For the MSS: tshark -r /lab/inside.pcap -Y 'tcp.flags.syn==1 && tcp.flags.ack==0' -T fields -e tcp.options.mss_val"
+solution: |
+  On h1, first take the lies out of the capture:
+
+    ethtool -K eth0 gso off tso off gro off
+
+  Start the capture, then run the fetch from a second shell on h1:
+
+    tcpdump -ni eth0 -s0 -w /lab/inside.pcap 'tcp port {{port}}'
+    curl -s -o /dev/null http://10.{{octet}}.2.10:{{port}}/report.bin
+
+  Now the far side. On r1:
+
+    tcpdump -ni eth1 -s0 -w /lab/outside.pcap 'tcp port {{port}}'
+
+  and fetch again from h1. Read the handshake out of the inside file:
+
+    tshark -r /lab/inside.pcap -Y 'tcp.flags.syn==1 && tcp.flags.ack==0' \
+      -T fields -e ip.src -e tcp.options.mss_val
+    10.{{octet}}.1.10   1460
+
+    echo 1460 > /lab/mss.txt
+
+  The diff that matters:
+
+    tshark -r /lab/inside.pcap  -Y 'tcp.flags.syn==1' -T fields -e ip.src -e ip.dst
+    10.{{octet}}.1.10 -> 10.{{octet}}.2.10
+    tshark -r /lab/outside.pcap -Y 'tcp.flags.syn==1' -T fields -e ip.src -e ip.dst
+    10.{{octet}}.2.1  -> 10.{{octet}}.2.10
+
+  Same connection, two source addresses. The outside file cannot prove anything
+  about h1, because h1 does not appear in it.
+explain: |
+  This is the habit the whole module rests on. Before you capture, name the
+  transforms between your capture point and the fact you want to prove. NAT
+  rewrites addresses, a firewall removes packets, and offloads change the sizes
+  and counts. Each one is invisible in the file itself, so it has to be settled
+  before you press enter, not after.

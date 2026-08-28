@@ -1,0 +1,11 @@
+nodes:
+  sw1:
+    sysctls: {net.ipv4.ip_forward: "0"}
+  h1: {}
+  h2: {}
+  h3: {}
+links:
+  - {a: sw1, b: h1, b_ip: "10.{{octet}}.0.11/24"}
+  - {a: sw1, b: h2, b_ip: "10.{{octet}}.0.12/24"}
+  - {a: sw1, b: h3, b_ip: "10.{{octet}}.0.13/24"}
+entry: sw1

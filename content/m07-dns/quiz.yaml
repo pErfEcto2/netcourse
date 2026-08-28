@@ -1,0 +1,352 @@
+- id: m07.q01
+  type: mcq
+  difficulty: 2
+  tags: [nsswitch, tooling]
+  timebox_s: 90
+  given: |
+    $ getent hosts app.corp.internal
+    10.4.7.31       app.corp.internal
+    $ dig +short app.corp.internal A
+    $
+  prompt: >-
+    getent answers and dig returns nothing. What is the most likely reason?
+  choices:
+    a: "dig is querying the wrong server, so getent found it first"
+    b: "The name resolves from /etc/hosts, which dig never reads"
+    c: "getent caches answers and dig does not"
+    d: "The record is AAAA only, and dig asked for A"
+  answer: {kind: choice, value: b}
+  hints:
+    - "The two commands do not consult the same sources. One follows the whole system path, the other speaks one protocol."
+    - "The system path is /etc/nsswitch.conf, and its hosts line usually starts with `files`."
+    - "`files` means /etc/hosts. dig is a DNS client and never looks there, so a hosts entry produces exactly this asymmetry."
+  solution: |
+    /etc/hosts.
+
+    getent walks nsswitch.conf, which checks `files` before `dns`, applies the
+    search domains from resolv.conf, and returns A and AAAA together. dig speaks
+    DNS only, ignores nsswitch and ignores /etc/hosts.
+
+    Confirm it in one line:
+      grep app.corp.internal /etc/hosts
+  explain: >-
+    Run both commands every time. When they disagree, the difference itself is
+    the diagnosis, and it is nearly always /etc/hosts or a search domain.
+
+- id: m07.q02
+  type: mcq
+  difficulty: 3
+  tags: [failure-codes]
+  timebox_s: 90
+  prompt: >-
+    Your resolver returns REFUSED for a name you know exists. What does that tell
+    you?
+  choices:
+    a: "The zone data is wrong at the authoritative server"
+    b: "The resolver tried to look it up and the lookup failed"
+    c: "The server declined to answer you. It is policy, and nothing was looked up"
+    d: "The name does not exist anywhere in the delegation chain"
+  answer: {kind: choice, value: c}
+  hints:
+    - "Three failure answers exist and each names a different owner. Decide whether this one happened before or after any lookup."
+    - "REFUSED comes back before the server does any work at all. Think about which configuration directive produces it."
+    - "allow-query, allow-recursion and unbound's access-control all produce REFUSED. It is about who you are, not about the name."
+  solution: |
+    Policy. The server understood the question and declined to answer it.
+
+    Nothing was looked up, so the zone data is irrelevant to this failure. Look
+    at the server's ACLs: allow-query and allow-recursion in BIND,
+    access-control in unbound, and the source address you queried from.
+
+    The three answers side by side:
+      REFUSED    policy. It would not.
+      SERVFAIL   failure. It tried and could not.
+      NXDOMAIN   success. It worked, and there is nothing there.
+  explain: >-
+    Getting REFUSED from your own resolver usually means the client is on a
+    network the resolver does not serve, which is a one-line ACL fix and not a
+    DNS problem at all.
+
+- id: m07.q03
+  type: fill
+  difficulty: 3
+  tags: [dig, cache]
+  timebox_s: 90
+  prompt: >-
+    You want to know whether a resolver already holds an answer, without making
+    it go and fetch one. Which single dig option do you add?
+  answer:
+    kind: exact
+    value: "+norecurse"
+    accept: ["+norec", "norecurse", "+norecurse", "dig +norecurse"]
+  hints:
+    - "You need to ask the server to answer only from what it already has."
+    - "The option turns off the recursion desired bit in the query."
+    - "It is the negative form of the default behaviour, written with a plus sign and the word for recursion."
+  solution: |
+    +norecurse
+
+      dig +norecurse @10.5.1.53 db.corp.internal A
+
+    The rd bit is cleared, so the resolver answers from cache or not at all. An
+    empty answer means it has nothing cached, and the query left no trace in the
+    cache either.
+
+    The related pair:
+      +trace   walk the delegation from the root yourself, one referral at a time
+      +tcp     force TCP, to test large answers or a path that blocks UDP 53
+  explain: >-
+    This is how you prove a cache is holding stale data without warming it in the
+    same breath, which is the trap with a plain dig.
+
+- id: m07.q04
+  type: mcq
+  difficulty: 4
+  tags: [negative-cache, ttl]
+  timebox_s: 120
+  given: |
+    You add an A record with TTL 60 and reload the zone.
+    dig @ns1.example.com  new.example.com A   ->  NOERROR, the address
+    dig @resolver         new.example.com A   ->  NXDOMAIN
+    Ten minutes later the resolver still says NXDOMAIN.
+  prompt: >-
+    What is holding the old answer, and where is its lifetime defined?
+  choices:
+    a: "The record's own TTL of 60, which the resolver rounded up"
+    b: "A cached negative answer, whose lifetime comes from the last field of the zone's SOA record"
+    c: "The delegation has not propagated from the parent zone yet"
+    d: "The resolver is validating DNSSEC and the new record is unsigned"
+  answer: {kind: choice, value: b}
+  hints:
+    - "The resolver learned something before you made the change, and it is still acting on it. Ask what it learned."
+    - "Resolvers cache the fact that a name does not exist, not only the fact that it does. That lifetime comes from the zone, not from your new record."
+    - "Read `dig example.com SOA +noall +authority`. The last number on the SOA line is the negative TTL."
+  solution: |
+    A cached NXDOMAIN.
+
+    Somebody queried the name before it existed. The resolver cached that
+    negative answer, and the lifetime is the final field of the zone's SOA:
+
+      dig example.com SOA +noall +authority
+      example.com. 3600 IN SOA ns1... 2026030101 7200 900 604800 3600
+                                                                 ^^^^ negative TTL
+
+    Your new record's TTL of 60 has nothing to do with it. Flush the resolver
+    cache or wait out the negative TTL.
+
+    Prove it every time with two queries: if the authoritative server answers and
+    the resolver does not, the resolver is holding something, not missing something.
+  explain: >-
+    Nothing in DNS propagates. Records expire from caches and are fetched again.
+    "It has not propagated" almost always means "a cache still holds the old
+    answer, including the answer that it did not exist".
+
+- id: m07.q05
+  type: order_steps
+  difficulty: 3
+  tags: [method]
+  timebox_s: 120
+  prompt: >-
+    A name does not resolve on one host. Put the four checks in the order that
+    localises the fault with the fewest commands.
+  steps:
+    a: "dig @<authoritative server> the name, to see whether the origin serves it at all"
+    b: "getent hosts the name, and dig the same name, to see whether the two disagree"
+    c: "dig @<your resolver> the name, to see what your resolver returns"
+    d: "cat /etc/resolv.conf and /etc/nsswitch.conf, to see which resolver is even being asked"
+  answer: {kind: order, value: ["b", "d", "c", "a"]}
+  hints:
+    - "Work outwards from the host. Each step should move your test point one stage further from the application."
+    - "Start with the two client-side commands that disagree with each other, then find out which server the client uses, then ask that server, then ask the origin."
+    - "getent versus dig, then the client configuration, then the resolver, then the authoritative server. Answer as: b d c a"
+  solution: |
+    b d c a
+
+    1. getent vs dig      does the client path differ from plain DNS
+    2. resolv.conf, nsswitch.conf   which resolver is being asked, with which search domains
+    3. dig @resolver      what does that resolver say
+    4. dig @authoritative does the origin even hold the record
+
+    Each step moves the test point one stage outwards. The first step whose
+    answer changes is the stage that owns the fault.
+  explain: >-
+    Steps 3 and 4 together are the sharpest pair in DNS work. The origin answering
+    while the resolver does not means caching or policy. Neither answering means
+    the zone.
+
+- id: m07.q06
+  type: predict_output
+  difficulty: 3
+  tags: [dig, flags]
+  timebox_s: 120
+  given: |
+    $ dig @10.5.1.53 www.corp.internal A
+    ;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 33221
+    ;; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 1
+  prompt: >-
+    Is 10.5.1.53 the authoritative server for corp.internal? Answer yes or no,
+    and name the flag that decides it.
+  answer:
+    kind: regex
+    value: "no.*\\baa\\b|\\baa\\b.*no|not authoritative"
+  hints:
+    - "One flag in that line, and only one, is about authority."
+    - "The flags present are qr, rd and ra. Work out which flag is missing rather than which are there."
+    - "aa means authoritative answer. It is absent here."
+  solution: |
+    No. The aa flag is missing.
+
+    aa means the answer came out of a zone file on a server that holds the zone.
+    Here you have qr (this is a response), rd (recursion was requested) and ra
+    (this server offers recursion), which together describe a recursive resolver
+    answering from cache or from a lookup it performed for you.
+
+    To reach the origin, find the NS set and query it directly:
+      dig corp.internal NS +short
+      dig @ns1.corp.internal www.corp.internal A     # this one should show aa
+  explain: >-
+    aa is how you tell an answer from the origin apart from an answer from a
+    cache, which is the difference between "the zone is wrong" and "a cache is
+    stale".
+
+- id: m07.q07
+  type: mcq
+  difficulty: 3
+  tags: [split-horizon, security]
+  timebox_s: 90
+  prompt: >-
+    You run an authoritative server for one internal zone. A colleague sets
+    `recursion yes` and `allow-recursion { any; }` so that "DNS works for everybody". What
+    have you now got?
+  choices:
+    a: "A faster resolver, because answers for your own zone are now cached too"
+    b: "An open resolver, usable by strangers to amplify attacks against other people"
+    c: "No change, because the server only holds one zone"
+    d: "A split horizon, because internal and external clients take different paths"
+  answer: {kind: choice, value: b}
+  hints:
+    - "Think about what the server will now do when someone outside asks it about a name that is not yours."
+    - "It will go and resolve that name for them, from any source address, for free."
+    - "A small query can produce a large answer. Now imagine the source address of the query is forged to be the victim's."
+  solution: |
+    An open resolver.
+
+    With recursion offered to any source, the server will resolve arbitrary names
+    for anybody. Because a small UDP query can produce a much larger answer, and
+    the source address of a UDP query is trivially forged, the server becomes an
+    amplifier pointed at whoever the attacker names.
+
+    An authoritative server should carry:
+      recursion no;
+    and answer REFUSED for anything outside its own zones. That refusal is the
+    correct behaviour, not a fault.
+  explain: >-
+    Separating the authoritative role from the recursive role is the first rule of
+    running DNS. One serves your data to the world. The other serves the world's
+    data to your staff. They should not be the same process.
+
+- id: m07.q08
+  type: numeric
+  difficulty: 3
+  tags: [ttl, migration]
+  timebox_s: 120
+  given: |
+    An A record currently has TTL 86400.
+    You must move the service to a new address on Friday at 09:00.
+  prompt: >-
+    You lower the TTL to 300 as the first step. How many hours before the cutover
+    must that lowering be published, so that no cache can still be holding the old
+    long-lived answer at the moment you change the address?
+  answer:
+    kind: numeric
+    fields:
+      hours: {value: "24", tolerance: 0}
+  hints:
+    - "A cache that fetched the record one second before you lowered the TTL keeps it for the full old lifetime."
+    - "So you must wait out the old TTL in full, and only then is every cache holding the short one."
+    - "86400 seconds expressed in hours."
+  solution: |
+    24 hours.
+
+    86400 seconds is one day. A resolver that fetched the record moments before your
+    change keeps it for the whole 86400 seconds, so you must publish the lower TTL
+    at least a full old-TTL before the cutover.
+
+    The whole recipe:
+      T minus 24h+   lower TTL to 300, publish
+      T              change the address, confirm with dig @authoritative +norecurse
+      T plus 5min    verify through a resolver
+      T plus 1h      raise the TTL back up
+  explain: >-
+    The window is set by the old TTL, not the new one. This is the arithmetic that
+    turns a scary migration into a boring one.
+
+- id: m07.q09
+  type: mcq
+  difficulty: 4
+  tags: [failure-codes, method]
+  timebox_s: 120
+  given: |
+    dig @resolver      db.corp.internal A   ->  SERVFAIL
+    dig @ns1.corp.internal db.corp.internal A -> NOERROR, 10.4.7.31, flags qr aa
+  prompt: >-
+    Where is the fault?
+  choices:
+    a: "In the zone data on ns1"
+    b: "Between the resolver and the origin: the resolver tried and could not finish"
+    c: "The name does not exist and the resolver is reporting that correctly"
+    d: "In the client, which is sending the query to the wrong server"
+  answer: {kind: choice, value: b}
+  hints:
+    - "The two answers disagree. Work out what each server is claiming about its own attempt."
+    - "The origin holds the record and says so with aa. The resolver did not manage to obtain it."
+    - "SERVFAIL means tried and failed, so the failure is in the resolver's own attempt, somewhere between it and the origin."
+  solution: |
+    Between the resolver and the origin.
+
+    The origin has the record and is authoritative for it, so the zone data is
+    fine. SERVFAIL is the resolver reporting that its own attempt failed. Look at:
+
+      - can the resolver reach ns1 on UDP and TCP 53
+      - is the delegation and NS set correct, so the resolver finds ns1 at all
+      - is DNSSEC validation failing on that zone
+      - is a forwarder configured that cannot answer
+
+    Had the resolver said NXDOMAIN while the origin answered, the diagnosis would
+    be a cached negative instead.
+  explain: >-
+    This pair of queries, resolver then origin, is the fastest way to split DNS
+    faults in two. Everything after it is detail.
+
+- id: m07.q10
+  type: fill
+  difficulty: 2
+  tags: [dig, delegation]
+  timebox_s: 90
+  prompt: >-
+    A name fails and you suspect a broken delegation partway down the chain, not
+    a broken record. Which dig option walks the chain from the root and prints
+    every referral?
+  answer:
+    kind: exact
+    value: "+trace"
+    accept: ["trace", "+trace", "dig +trace"]
+  hints:
+    - "You want to stop trusting your resolver and do the recursion yourself, one step at a time."
+    - "The option makes dig start at the root servers and follow each referral, printing what it gets."
+    - "It is a single plus-word option, named for what it produces."
+  solution: |
+    +trace
+
+      dig +trace db.corp.internal A
+
+    dig queries a root server, follows the referral to the TLD, then to the zone's
+    nameservers, printing each NS set as it goes. The hop at which the referrals
+    stop matching what you expect is the broken delegation.
+
+    Note that +trace bypasses your resolver's cache entirely, so it answers a
+    different question from a plain dig: not "what does my resolver think" but
+    "what does the public delegation actually say right now".
+  explain: >-
+    Use +trace to find where a chain breaks and +norecurse to find what a cache is
+    holding. They answer opposite questions and neither substitutes for the other.

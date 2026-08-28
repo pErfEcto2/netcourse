@@ -1,0 +1,8 @@
+id: m05
+title: MTU, PMTUD and MSS clamping
+order: 5
+hours: 1.5
+deps: [m04]
+outcome: >-
+  Recognise the "small requests work, big transfers hang" signature in under a
+  minute, and fix it with the right tool for the piece of the path you control.

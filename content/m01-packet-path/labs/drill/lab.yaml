@@ -1,0 +1,49 @@
+id: m01.lab.drill
+kind: drill
+title: h1 cannot reach h2
+difficulty: 3
+timebox_s: 900
+entry: h1
+tags: [troubleshooting, routing]
+seed_vars:
+  octet: octet
+  fault: "choice:forward|route|link"
+prompt: |
+  This network worked yesterday. It does not work now.
+
+      h1 --- eth0 [ r1 ] eth1 --- h2
+         10.{{octet}}.1.0/24   10.{{octet}}.2.0/24
+
+  From h1, `ping 10.{{octet}}.2.10` fails.
+
+  Find the cause and fix it. Fix the actual fault. Do not paper over it by
+  bridging r1's interfaces or by giving a host a second address.
+
+  Before you change anything, write down what you think is wrong. You will be
+  asked for it if you open the last hints.
+hints:
+  - "Work outwards from h1. Which is the first thing on the path that does not answer? That tells you which half of the path to stop looking at."
+  - "Check three things in order: the interfaces are up on every node, every node knows a route back, and r1 is willing to forward at all. `ip -br link`, `ip route`, `sysctl net.ipv4.ip_forward`."
+  - "One of these is wrong: an interface on r1 is down, or h2 lost its default route, or r1 has ip_forward=0. Compare both sides and both directions before you decide."
+solution: |
+  Bisect the path from h1 outward.
+
+    ping 10.{{octet}}.1.1        # r1's near side. Fails? The fault is on your segment.
+    ip -br link                  # on r1, is eth1 up?
+    sysctl net.ipv4.ip_forward   # on r1, is it 1?
+    ip route                     # on h2, is there a default route?
+
+  The three possible faults and their fixes:
+
+    interface down    ip link set eth1 up                  (on r1)
+    missing route     ip route add default via 10.{{octet}}.2.1   (on h2)
+    forwarding off    sysctl -w net.ipv4.ip_forward=1      (on r1)
+
+  Tell them apart quickly: if r1 can ping h2 but h1 cannot, forwarding or the
+  return route is the problem, not the link. If r1 cannot ping h2 either, look
+  at the link and the addresses first.
+explain: |
+  All three faults produce the same symptom at h1: a timeout. They are separated
+  only by testing from different points on the path. That is the whole method:
+  do not guess from the endpoint, move your test point along the path until the
+  answer changes.

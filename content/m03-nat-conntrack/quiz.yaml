@@ -1,0 +1,397 @@
+- id: m03.q01
+  type: mcq
+  difficulty: 2
+  tags: [nat, hooks]
+  timebox_s: 60
+  prompt: >-
+    Why does a DNAT rule have to sit on the prerouting hook and an SNAT rule on
+    the postrouting hook?
+  choices:
+    a: "Because prerouting is faster and postrouting has access to more matches"
+    b: "Because the destination is the input to the routing decision, and the source you want depends on the interface the routing decision picked"
+    c: "Because conntrack only records packets on those two hooks"
+    d: "Because the nat table refuses to attach to any other hook"
+  answer: {kind: choice, value: b}
+  hints:
+    - "Both answers come from the same event sitting between the two hooks. Name that event first."
+    - "The routing decision reads the destination address and produces an outgoing interface."
+    - "Rewriting the destination after routing would send the packet to the old place. Choosing a source before routing would mean choosing it before you know which interface it leaves by."
+  solution: |
+    The routing decision sits between the two hooks.
+
+    DNAT changes the destination, and the destination is what routing reads, so
+    the rewrite has to happen first, in prerouting.
+
+    SNAT chooses a source address, and the right source depends on which
+    interface the packet is leaving by, which routing only decides afterwards.
+    So it happens last, in postrouting.
+
+    The standard priorities encode this: dstnat is -100, filter is 0, srcnat is
+    +100.
+  explain: >-
+    Every NAT bug that produces "the rule is there and nothing happens" is either
+    this, or a filter rule that drops the packet after the translation.
+
+- id: m03.q02
+  type: mcq
+  difficulty: 3
+  tags: [nat, hairpin]
+  timebox_s: 90
+  given: |
+    Router r1: 198.51.100.1 outside, 10.20.1.1 inside.
+    Server web: 10.20.1.20, listening on 8080.
+    Rule:  ip daddr 198.51.100.1 tcp dport 80 dnat to 10.20.1.20:8080
+
+    From the internet, http://198.51.100.1/ works.
+    From a client at 10.20.1.30 on the same subnet as web, it hangs.
+  prompt: >-
+    What does the client at 10.20.1.30 actually receive, and why does that break
+    the connection?
+  choices:
+    a: "Nothing at all, because the router drops packets whose destination is its own address"
+    b: "A reply from 10.20.1.20 rather than 198.51.100.1, so the client has no matching socket and sends a reset"
+    c: "An ICMP redirect that the client ignores"
+    d: "The reply is correct but arrives after the client has timed out"
+  answer: {kind: choice, value: b}
+  hints:
+    - "Follow the request all the way to the server, then ask what the server knows about who sent it."
+    - "The server sees a source address on its own subnet, so it answers over the local segment and never uses its default route."
+    - "The client sent to one address and the answer arrives from another. A TCP stack matches replies on the full four-tuple."
+  solution: |
+    The DNAT works, so web receives a request from 10.20.1.30 to 10.20.1.20:8080.
+    Both are on 10.20.1.0/24, so web replies straight to the client over the
+    local segment. The router never sees the reply and never undoes the
+    translation.
+
+    The client sent a SYN to 198.51.100.1:80 and gets a SYN-ACK from
+    10.20.1.20:8080. There is no socket for that four-tuple, so it answers with
+    a reset and the connection fails.
+
+    The fix is to also rewrite the source of hairpinned requests, so the reply
+    has to come back through the router:
+
+      oifname "eth0" ip saddr 10.20.1.0/24 ip daddr 10.20.1.20 tcp dport 8080 \
+        snat to 10.20.1.1
+  explain: >-
+    "It works from my phone and not from my desk" is the field report for this
+    fault. The phone is outside, the desk is inside, and the difference is
+    whether the reply passes back through the router.
+
+- id: m03.q03
+  type: fill
+  difficulty: 3
+  tags: [nat, filtering]
+  timebox_s: 90
+  given: |
+    table ip nat {
+      chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        ip daddr 198.51.100.1 tcp dport 443 dnat to 10.20.1.20:8443
+      }
+    }
+    table inet fw {
+      chain forward {
+        type filter hook forward priority filter; policy drop;
+        ct state established,related accept
+      }
+    }
+  prompt: >-
+    conntrack shows the translation happening, and the connection still never
+    completes. Add the one rule to the forward chain that fixes it, written so
+    that it keeps working if the internal address of the server changes.
+  answer:
+    kind: exact
+    value: "ct status dnat accept"
+    accept:
+      - "ct status dnat counter accept"
+      - "ct status dnat accept;"
+  hints:
+    - "The translation is done, and the packet then has to survive the filtering that happens after it."
+    - "The forward chain sees the packet with its new destination. Conntrack can also tell you that a packet was translated at all."
+    - "`ct status ______ accept` , where the blank is the name of the translation that was applied."
+  solution: |
+    ct status dnat accept
+
+    Put it in the forward chain:
+
+      chain forward {
+        type filter hook forward priority filter; policy drop;
+        ct state established,related accept
+        ct status dnat accept
+      }
+
+    Matching the translated destination also works:
+
+      ip daddr 10.20.1.20 tcp dport 8443 accept
+
+    but you have to edit it every time the internal address or port changes.
+    `ct status dnat` says what you mean: this packet was published on purpose,
+    let it through.
+  explain: >-
+    NAT is not permission. A DNAT rule rewrites the destination and hands the
+    packet back to the routing decision, which then delivers it to your forward
+    chain with the new address. If nothing there accepts it, the drop policy
+    ends it and the ruleset still reads as correct.
+
+- id: m03.q04
+  type: predict_output
+  difficulty: 3
+  tags: [conntrack, reading]
+  timebox_s: 120
+  given: |
+    $ conntrack -L -p tcp --dport 8080
+    tcp 6 431997 ESTABLISHED src=10.20.1.30 dst=198.51.100.1 sport=51244 dport=80 \
+        src=10.20.1.20 dst=10.20.1.1 sport=8080 dport=51244 [ASSURED] mark=0 use=1
+  prompt: >-
+    Name every address translation this single line proves, and say which
+    machine the server believes is talking to it.
+  answer:
+    kind: regex
+    value: "(dnat|destination).*(snat|source)|(snat|source).*(dnat|destination)|10\\.20\\.1\\.1"
+  hints:
+    - "The line holds two flows, not one. The second is what the router expects to receive on the way back."
+    - "Compare the destination of the first tuple with the source of the second, then the source of the first with the destination of the second."
+    - "First tuple destination 198.51.100.1 became second tuple source 10.20.1.20. First tuple source 10.20.1.30 became second tuple destination 10.20.1.1. Name each of those two changes."
+  solution: |
+    Two translations, both visible in one line.
+
+    Destination NAT: the client sent to 198.51.100.1:80, and the reply is
+    expected from 10.20.1.20:8080. The destination was rewritten to the internal
+    server.
+
+    Source NAT: the client is 10.20.1.30, and the reply is expected back at
+    10.20.1.1. The source was rewritten to the router's inside address.
+
+    So the server believes it is talking to 10.20.1.1, the router. That is a
+    working hairpin, and it is also why the server's access log shows the router
+    for every internal request.
+  explain: >-
+    Reading the two tuples side by side is the fastest NAT diagnostic there is.
+    If the reply tuple's source is not the internal server, DNAT did not happen.
+    If its destination is the real client, SNAT did not happen.
+
+- id: m03.q05
+  type: mcq
+  difficulty: 2
+  tags: [nat, snat, masquerade]
+  timebox_s: 60
+  prompt: >-
+    Your router's outside interface gets its address from DHCP and it changes
+    every few days. Which source NAT statement do you use, and why?
+  choices:
+    a: "snat to the current address, refreshed by a cron job"
+    b: "masquerade, because it reads the outgoing interface's address for each new flow"
+    c: "redirect, because it always uses the local address"
+    d: "Either one, the difference is only in the log format"
+  answer: {kind: choice, value: b}
+  hints:
+    - "One of these two writes the address into the rule, the other looks it up when the flow starts."
+    - "Ask which statement needs no edit when the interface's address changes."
+    - "masquerade costs one extra lookup per new flow and buys you a rule that never has to be rewritten."
+  solution: |
+    masquerade.
+
+      oifname "eth1" masquerade
+
+    It reads the outgoing interface's current address for each new flow, so a
+    changed address needs no rule change. It also drops the conntrack entries for
+    an interface when that interface goes down, which stops flows being rewritten
+    to an address the box no longer holds.
+
+    Use `snat to 198.51.100.7` when the address is static. It is one lookup
+    cheaper per flow and it says exactly which address you meant.
+  explain: >-
+    Both land on the postrouting hook and both do the same thing to the packet.
+    The choice is about who owns the address, not about the translation.
+
+- id: m03.q06
+  type: mcq
+  difficulty: 3
+  tags: [conntrack, scale]
+  timebox_s: 90
+  given: |
+    A router that has been fine for a year starts refusing new connections in
+    bursts. Users who are already connected are unaffected. The CPU is idle, the
+    links are not full, and the application logs show nothing.
+  prompt: >-
+    Which check do you run first?
+  choices:
+    a: "ss -s to count sockets on the router"
+    b: "conntrack -C against sysctl net.netfilter.nf_conntrack_max, and conntrack -S for insert_failed"
+    c: "ethtool -S for ring buffer drops"
+    d: "Increase the listen backlog on the application"
+  answer: {kind: choice, value: b}
+  hints:
+    - "The signature is that established flows are fine and new ones are not. Which per-flow resource is only consumed when a flow starts?"
+    - "The router tracks every flow in a table with a fixed size. Compare what is in it with how big it is."
+    - "One command counts the entries, one sysctl holds the limit, and one more command shows the failure counter that increments when an insert is refused."
+  solution: |
+    Compare the count with the limit, then read the failure counters:
+
+      conntrack -C
+      sysctl net.netfilter.nf_conntrack_max
+      conntrack -S | tr ' ' '\n' | grep -E 'insert_failed|drop'
+
+    A full conntrack table drops new flows and leaves existing ones alone, which
+    is exactly the reported symptom. The kernel also logs
+    `nf_conntrack: table full, dropping packet`.
+
+    The router is not the application server, so its listen backlog and its
+    sockets are not involved. `ss -s` on a router counts almost nothing.
+  explain: >-
+    "Existing connections fine, new connections refused" is the fingerprint of a
+    per-flow resource running out. Conntrack capacity is the first candidate on a
+    NAT router, SNAT port exhaustion is the second.
+
+- id: m03.q07
+  type: numeric
+  difficulty: 3
+  tags: [nat, scale, ports]
+  timebox_s: 120
+  given: |
+    A router masquerades a whole office behind one public address. Every client
+    is talking to the same single destination address and port, an API endpoint
+    on 203.0.113.9:443.
+  prompt: >-
+    A translated flow is identified by the tuple of source address, source port,
+    destination address and destination port. With one public address and one
+    fixed destination, how many bits of that tuple are still free to vary, and so
+    roughly how many concurrent flows fit before NAT runs out of tuples?
+  answer:
+    kind: numeric
+    fields:
+      bits: {value: "16", tolerance: 0}
+      flows: {value: "65535", tolerance: 1000}
+  hints:
+    - "Three of the four parts of the tuple are already fixed by the scenario. Only one can still change."
+    - "The one that can change is the translated source port, and a port is a fixed-width field."
+    - "A port number is a 16 bit field. Work out how many distinct values that is."
+  solution: |
+    16 bits, so about 65000 concurrent flows.
+
+    Source address is fixed, because there is one public address. Destination
+    address and destination port are fixed by the scenario. Only the translated
+    source port varies, and a port is 16 bits, which is 65536 values.
+
+    In practice you get fewer. The router's own ephemeral range
+    (`sysctl net.ipv4.ip_local_port_range`) is in use, and entries linger in
+    TIME_WAIT after the flow ends, so the ceiling arrives earlier than the
+    arithmetic suggests.
+
+    The cures are more public addresses, or fewer concurrent flows per
+    destination. There is no tuning knob that creates port numbers.
+  explain: >-
+    This is why SNAT port exhaustion is destination-specific. The same office
+    behind the same one address can hold hundreds of thousands of flows spread
+    over many destinations, and still fail against a single busy endpoint.
+
+- id: m03.q08
+  type: order_steps
+  difficulty: 3
+  tags: [nat, troubleshooting]
+  timebox_s: 120
+  prompt: >-
+    A published service does not answer from outside. Put the checks in the order
+    that eliminates the most ground with each step.
+  steps:
+    a: "on the router, conntrack -L filtered to the service port, to see whether the flow was translated"
+    b: "on the server, ss -ltn, to confirm something is listening on the internal port"
+    c: "on the router, the counters on the forward chain rules that should accept the translated packet"
+    d: "on the router, nft list ruleset, to confirm the dnat rule exists and is on the prerouting hook"
+  answer: {kind: order, value: ["b", "d", "a", "c"]}
+  hints:
+    - "Start with the thing that makes every other check pointless if it is false."
+    - "Then follow the packet in the order the kernel does: the rule that rewrites it, the record that proves the rewrite happened, and the filtering that comes after."
+    - "Is the service alive at all, is the rule present, did the translation happen, did anything accept the result. Answer as: b d a c"
+  solution: |
+    b d a c
+
+      1. ss -ltn on the server. If nothing is listening, every other answer is
+         noise. This is one command and it removes a whole branch.
+      2. nft list ruleset on the router. Is the dnat rule there, on the
+         prerouting hook, matching the address and port you are testing?
+      3. conntrack -L on the router. If the flow appears with a translated reply
+         tuple, the rule fired and the fault is after it. If nothing appears, the
+         packet is not reaching the rule.
+      4. The forward chain counters. A translated packet that nothing accepts is
+         the single most common cause of "the dnat rule is right and it still
+         does not work".
+  explain: >-
+    The order matters because each step splits the remaining ground in half. The
+    same four steps in a different order still find the fault, they take longer.
+
+- id: m03.q09
+  type: mcq
+  difficulty: 2
+  tags: [nat, redirect]
+  timebox_s: 60
+  prompt: >-
+    You want every outbound DNS query from a guest network to be answered by a
+    resolver running on the router itself, whatever address the client
+    configured. Which statement does that in one rule?
+  choices:
+    a: "dnat to 127.0.0.1:53"
+    b: "redirect to :53, on the prerouting hook"
+    c: "masquerade, on the postrouting hook"
+    d: "snat to the router's inside address"
+  answer: {kind: choice, value: b}
+  hints:
+    - "The destination has to change, so it belongs on the hook that runs before routing."
+    - "One of the four NAT statements exists specifically for sending a packet to the machine that is handling it, without naming an address."
+    - "`redirect to :port` rewrites the destination to an address of the receiving interface. Write it in a prerouting chain."
+  solution: |
+    redirect, in a prerouting chain:
+
+      chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        iifname "eth2" udp dport 53 redirect to :53
+        iifname "eth2" tcp dport 53 redirect to :53
+      }
+
+    `redirect` is a DNAT to an address the receiving interface already holds, so
+    you never have to name it and it keeps working when the address changes.
+
+    `dnat to 127.0.0.1:53` does not work for forwarded traffic. The loopback
+    address is not routable from another host, and the kernel drops the result.
+  explain: >-
+    This is the standard shape for a transparent proxy or a forced resolver. The
+    same pattern with `redirect to :3128` is how traffic is pushed into a caching
+    proxy without configuring the clients.
+
+- id: m03.q10
+  type: fill
+  difficulty: 2
+  tags: [conntrack, tooling]
+  timebox_s: 90
+  prompt: >-
+    You want to watch NAT decisions as they happen, one line per state change,
+    rather than repeatedly listing the table and comparing it by eye. Which
+    conntrack command gives you that live stream? Give the command with its flag.
+  answer:
+    kind: exact
+    value: "conntrack -E"
+    accept:
+      - "conntrack -E -p tcp"
+      - "conntrack --event"
+      - "conntrack -E -o timestamp"
+      - "-E"
+  hints:
+    - "Listing the table is a snapshot. You want the changes between snapshots, delivered as they occur."
+    - "The conntrack tool has a mode that subscribes to the kernel's event stream instead of dumping the table."
+    - "conntrack -_ , a single upper-case letter, and it prints NEW, UPDATE and DESTROY lines as they happen."
+  solution: |
+    conntrack -E
+
+    Useful narrowings:
+
+      conntrack -E -p tcp --dport 8443
+      conntrack -E -e NEW,DESTROY
+      conntrack -E -o timestamp
+
+    Each line shows the state change and both tuples, so you can watch a
+    translation being created, assured and torn down while you reproduce the
+    fault. Run it in one shell and make the request in another.
+  explain: >-
+    `-L` answers "what is tracked right now". `-E` answers "what changed while I
+    was doing that", which is the question you actually have when you are
+    reproducing a fault on demand.

@@ -1,0 +1,8 @@
+id: m08
+title: TLS and PKI in practice
+order: 8
+hours: 2.0
+deps: [m01]
+outcome: >-
+  Diagnose a TLS failure from the command line, and run a private CA that issues
+  server and client certificates for mutual TLS.

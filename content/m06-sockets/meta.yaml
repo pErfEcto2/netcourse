@@ -1,0 +1,8 @@
+id: m06
+title: Sockets, queues and kernel counters
+order: 6
+hours: 2.0
+deps: [m01]
+outcome: >-
+  Turn a vague "the app is slow" report into a named kernel counter, and say
+  which knob moves that counter.

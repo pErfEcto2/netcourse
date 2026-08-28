@@ -1,0 +1,6 @@
+nodes:
+  cli: {}
+  srv: {}
+links:
+  - {a: cli, b: srv, a_ip: "10.{{octet}}.6.10/24", b_ip: "10.{{octet}}.6.20/24"}
+entry: srv

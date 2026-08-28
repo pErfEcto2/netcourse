@@ -1,0 +1,397 @@
+- id: m10.q01
+  type: mcq
+  difficulty: 2
+  tags: [switching, flooding]
+  timebox_s: 60
+  prompt: >-
+    A switch receives a unicast frame whose destination MAC is not in its
+    forwarding database. What does it do with that frame?
+  choices:
+    a: "Drops it and sends an error back to the sender"
+    b: "Sends it out of every port except the one it arrived on"
+    c: "Holds it in a queue until an ARP reply names the port"
+    d: "Sends it to the root bridge, which knows every address"
+  answer: {kind: choice, value: b}
+  hints:
+    - "The switch has no idea where that address lives, and it has no way to ask. Think about which action still delivers the frame."
+    - "The behaviour is called flooding, and it applies to unknown unicast exactly as it applies to broadcast."
+    - "Every port except the ingress port receives a copy. Sending it back out of the ingress port would return it to the sender."
+  solution: |
+    It floods the frame out of every port except the ingress port.
+
+    This is correct behaviour, not a fault. It is how the first frame of any
+    conversation is delivered. The reply carries the destination host's MAC as
+    its source, the switch learns it, and the flooding stops after one round
+    trip.
+  explain: >-
+    Flooding that never stops is the real fault. The usual causes are a port with
+    learning off and a table too small or too short-lived to hold the entry.
+
+- id: m10.q02
+  type: mcq
+  difficulty: 3
+  tags: [stp, troubleshooting]
+  timebox_s: 90
+  given: |
+    sw2 # bridge link show
+    2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br0 state forwarding priority 32 cost 2
+    3: eth1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br0 state blocking priority 32 cost 2
+    4: eth2: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br0 state forwarding priority 32 cost 2
+  prompt: >-
+    A colleague wants to replace the transceiver on eth1 because it carries no
+    traffic. What does this output actually say about eth1?
+  choices:
+    a: "The link is down and the cable needs replacing"
+    b: "The port is administratively shut and needs ip link set eth1 up"
+    c: "The link is healthy and spanning tree is discarding data frames on it to break a loop"
+    d: "The port has a higher path cost than the others, so the switch has retired it"
+  answer: {kind: choice, value: c}
+  hints:
+    - "Two different things appear on that line: whether the wire works, and what the loop-prevention protocol decided to do with the port."
+    - "Read the interface flags between the angle brackets, then read the word after `state`."
+    - "UP and LOWER_UP mean the port is enabled and the carrier is present. `state blocking` is a spanning tree decision, and the cost is identical on all three ports."
+  solution: |
+    eth1 is a healthy, enabled, connected port that spanning tree has placed in
+    the blocking state.
+
+    UP means it is administratively enabled, LOWER_UP means carrier is present.
+    A blocking port still receives and processes BPDUs; it discards data frames.
+    That is exactly what stops the loop through the second cable to sw1.
+
+    Replacing the transceiver changes nothing. Removing the port from the bridge
+    would remove your redundancy and leave you with no protection at all.
+  explain: >-
+    A blocking port is the most misread line in switching. Before you touch it,
+    compare root_id with bridge_id on both switches and confirm the loop is real.
+
+- id: m10.q03
+  type: fill
+  difficulty: 2
+  tags: [fdb, troubleshooting]
+  timebox_s: 60
+  given: |
+    sw1 # bridge fdb show br br0 | grep -v permanent
+    de:e1:c7:aa:ba:04 dev eth0 master br0
+    82:0d:91:bd:fb:3d dev eth1 master br0
+    26:32:a1:ab:d2:c3 dev eth2 master br0
+  prompt: >-
+    A frame arrives at sw1 with destination MAC 82:0d:91:bd:fb:3d. Name the
+    single port the switch sends it out of.
+  answer:
+    kind: exact
+    value: "eth1"
+    accept: ["eth1 ", "dev eth1", "port eth1"]
+  hints:
+    - "The table you are given is the whole answer. Match the destination address against it."
+    - "Each line reads: address, then `dev`, then the port that address was learned on."
+    - "Find the line starting 82:0d:91:bd:fb:3d and read the interface name after `dev`."
+  solution: |
+    eth1
+
+    The address is in the table, so this is a known unicast. The switch forwards
+    one copy out of eth1 and nothing out of eth0 or eth2. Had the address been
+    missing, the same frame would have gone out of both eth0 and eth2 instead.
+  explain: >-
+    This one lookup is the whole job of a switch, and `bridge fdb show` is how you
+    answer "which port is that server on" without walking to the rack.
+
+- id: m10.q04
+  type: numeric
+  difficulty: 3
+  tags: [stp, convergence]
+  timebox_s: 90
+  prompt: >-
+    A port on a classic 802.1D bridge comes up with the default forward delay of
+    15 seconds. It passes through listening and then learning before it forwards.
+    How many seconds pass before it carries data?
+  answer:
+    kind: numeric
+    fields:
+      seconds: {value: "30", tolerance: 0}
+  hints:
+    - "Two of the states before forwarding are timed, and both use the same timer."
+    - "The timer is the forward delay. Listening lasts one forward delay and learning lasts another."
+    - "15 seconds in listening, then 15 seconds in learning, then forwarding."
+  solution: |
+    30 seconds.
+
+    blocking -> listening (15 s) -> learning (15 s) -> forwarding
+
+    This is why a server that boots in 10 seconds finds a dead network, and why
+    edge ports exist. RSTP 802.1w replaces the timers with a handshake between
+    neighbours and converges in well under a second.
+  explain: >-
+    In the labs you shorten this with `forward_delay 400`, which is 4 seconds,
+    because the value is in centiseconds.
+
+- id: m10.q05
+  type: mcq
+  difficulty: 3
+  tags: [stp, election]
+  timebox_s: 90
+  prompt: >-
+    Three switches are cabled together and every one of them is left at the
+    default bridge priority. Which becomes the root bridge?
+  choices:
+    a: "The one with the most ports in the bridge"
+    b: "The one with the lowest MAC address, because the priorities tie"
+    c: "The one that was powered on first"
+    d: "The one with the fastest uplink"
+  answer: {kind: choice, value: b}
+  hints:
+    - "The election compares one value per bridge, and that value has two parts."
+    - "The bridge id is a 2-byte priority followed by the bridge MAC address, and the lowest id wins."
+    - "Identical priorities cancel out, so the comparison falls through to the second part of the id."
+  solution: |
+    The switch with the lowest MAC address wins, because the priorities are equal
+    and the MAC is the tie breaker.
+
+      bridge id = 2-byte priority + 6-byte MAC address
+
+    That is a terrible way to pick a root. It usually lands on the oldest box on
+    the floor, and it moves the moment you add hardware. Set the priority on the
+    switch you want instead:
+
+      ip link set br0 type bridge priority 4096
+  explain: >-
+    Read the result with `cat /sys/class/net/br0/bridge/root_id` and compare it
+    with bridge_id. Equal means this bridge is the root.
+
+- id: m10.q06
+  type: order_steps
+  difficulty: 2
+  tags: [stp, states]
+  timebox_s: 90
+  prompt: >-
+    Put the 802.1D port states in the order a port passes through them from the
+    moment its link comes up until it carries user data.
+  steps:
+    a: "learning"
+    b: "blocking"
+    c: "forwarding"
+    d: "listening"
+  answer: {kind: order, value: ["b", "d", "a", "c"]}
+  hints:
+    - "The port starts in the safest state, the one that cannot create a loop, and ends in the useful one."
+    - "Between those two it spends one forward delay working out its role, and a second forward delay filling the MAC table."
+    - "It starts blocking and ends forwarding. Listening comes before learning, because it must know its role before the table is worth filling."
+  solution: |
+    b d a c
+
+    blocking -> listening -> learning -> forwarding
+
+    In listening the port sends and receives BPDUs and works out its role, but
+    learns no addresses. In learning it fills the forwarding database while still
+    discarding data, so the table is warm the moment it starts forwarding.
+  explain: >-
+    A port that never leaves listening is a port whose neighbour is not answering.
+    A port that sits in blocking forever is doing the job it was given.
+
+- id: m10.q07
+  type: numeric
+  difficulty: 3
+  tags: [stp, priority]
+  timebox_s: 90
+  given: |
+    sw2 # cat /sys/class/net/br0/bridge/priority
+    8192
+  prompt: >-
+    sw2 is the root and you want sw1 to take over. Bridge priority moves in steps
+    of 4096. What is the highest priority value you can set on sw1 that still
+    wins the election outright, without depending on the MAC tie breaker?
+  answer:
+    kind: numeric
+    fields:
+      priority: {value: "4096", tolerance: 0}
+  hints:
+    - "The lower id wins. An equal value does not win, it only moves the decision to the tie breaker you were told to avoid."
+    - "You need the largest multiple of 4096 that is strictly below sw2's value."
+    - "sw2 is at 8192. One step of 4096 below that is your answer."
+  solution: |
+    4096
+
+      ip link set br0 type bridge priority 4096
+
+    Setting 8192 would tie with sw2 and hand the decision to the MAC addresses,
+    which is exactly the accident you are trying to remove. Confirm the result:
+
+      cat /sys/class/net/br0/bridge/root_id
+      cat /sys/class/net/br0/bridge/bridge_id
+
+    Equal values mean sw1 is now the root.
+  explain: >-
+    Pick the root deliberately and write the value down. A root that moves when
+    somebody racks a new box is a root you do not control.
+
+- id: m10.q08
+  type: mcq
+  difficulty: 3
+  tags: [stp, security]
+  timebox_s: 90
+  prompt: >-
+    A hypervisor with a Linux bridge is plugged into an access port. It sends
+    BPDUs with priority 0 and takes over as the root of the site. Which port
+    setting on the switch would have kept the port up and still refused it?
+  choices:
+    a: "BPDU guard, which shuts the port on any received BPDU"
+    b: "Root guard, which keeps the port up but refuses a BPDU that would make the neighbour root"
+    c: "Setting the port cost to the maximum value"
+    d: "Turning learning off on that port"
+  answer: {kind: choice, value: b}
+  hints:
+    - "Two guards fit the story. The question turns on which one leaves the port carrying traffic afterwards."
+    - "One guard shuts the port down as soon as a BPDU arrives. The other only rejects a BPDU that is better than the current root."
+    - "You want the port to keep working for the hypervisor's guests, so the shutting one is wrong. On Linux the surviving option is `root_block`."
+  solution: |
+    Root guard. On a Linux bridge port it is `root_block`:
+
+      ip link set eth3 type bridge_slave root_block on
+      bridge -d link show dev eth3       # root_block on
+
+    A superior BPDU no longer wins the election. The port keeps forwarding normal
+    traffic. BPDU guard is stricter: it errdisables the port on any BPDU at all,
+    which also stops the takeover but takes the hypervisor offline with it.
+
+    A high port cost changes path selection, not the election, and learning off
+    only breaks the MAC table.
+  explain: >-
+    Turn root_block on for every port that faces a server, a hypervisor or a
+    container host. Those machines run bridges and speak STP whether you meant
+    them to or not.
+
+- id: m10.q09
+  type: mcq
+  difficulty: 2
+  tags: [bonding]
+  timebox_s: 60
+  prompt: >-
+    You are bonding two NICs on a server and the switch side is managed by
+    another team who cannot make a change this week. Which bonding mode works
+    with no switch configuration at all?
+  choices:
+    a: "mode 4, 802.3ad"
+    b: "mode 1, active-backup"
+    c: "mode 0, balance-rr"
+    d: "Neither, every bond needs a channel group on the switch"
+  answer: {kind: choice, value: b}
+  hints:
+    - "One mode has only one NIC carrying traffic at a time, so the switch never sees the same MAC on two ports."
+    - "802.3ad negotiates LACP with the switch and needs a matching channel group. Round robin spreads frames across both ports without telling the switch."
+    - "The mode that keeps the second NIC idle until the first fails is the one that needs nothing from the switch."
+  solution: |
+    mode 1, active-backup.
+
+      ip link add bond0 type bond mode active-backup miimon 100
+
+    Only one NIC transmits, so the switch sees one MAC on one port and nothing
+    unusual happens. It gives you redundancy but no extra bandwidth.
+
+    Mode 4 requires the switch ports to be in one LACP channel group. Mode 0
+    sends frames alternately down both ports, so the switch sees the same source
+    MAC flapping between two ports and the MAC table thrashes.
+  explain: >-
+    active-backup is the safe default across two switches that are not stacked.
+    Check the result in /proc/net/bonding/bond0, which names the active slave.
+
+- id: m10.q10
+  type: mcq
+  difficulty: 3
+  tags: [bonding, hashing]
+  timebox_s: 90
+  prompt: >-
+    Two 10G NICs are bonded with 802.3ad and LACP is up on both. A single large
+    file transfer over one TCP connection reaches 10 Gbit/s and no more. Why?
+  choices:
+    a: "LACP reserves half the bandwidth for control traffic"
+    b: "The transmit hash pins one flow to one NIC, so a single connection never spans both"
+    c: "The bond is running in active-backup despite the configuration"
+    d: "The MTU has to be raised to 9000 before both links are used"
+  answer: {kind: choice, value: b}
+  hints:
+    - "Ask what a bond has to guarantee about the order of frames within one conversation."
+    - "The bond picks an egress NIC by hashing header fields, and the policy is `xmit_hash_policy`."
+    - "Every frame of one TCP connection hashes to the same value, so every frame leaves by the same NIC. Only several connections can fill both."
+  solution: |
+    The transmit hash sends every frame of one flow down the same NIC.
+
+    A bond must not reorder frames inside a conversation, so it hashes fixed
+    header fields and pins the result to one link. One connection therefore gets
+    one link's bandwidth. Many connections fill both.
+
+      ip link set bond0 type bond xmit_hash_policy layer3+4
+      cat /proc/net/bonding/bond0        # Transmit Hash Policy: layer3+4 (1)
+
+    The default `layer2` hashes MAC addresses only, so every flow to the same
+    router lands on the same NIC. `layer3+4` adds addresses and ports and spreads
+    many flows far better. It still cannot split a single one.
+  explain: >-
+    Say this out loud before anyone buys a bond to fix a slow backup: aggregation
+    adds paths, never speed for one stream.
+
+- id: m10.q11
+  type: predict_output
+  difficulty: 3
+  tags: [fdb, troubleshooting]
+  timebox_s: 120
+  given: |
+    sw1 # bridge -d link show dev eth0
+    2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br0 state forwarding priority 32 cost 2
+        hairpin off guard off root_block off fastleave off learning off flood on
+  prompt: >-
+    Host h1 hangs off eth0 and sends traffic all day. Describe what
+    `bridge fdb show br br0` holds for h1's MAC, and what sw1 does with every
+    frame addressed to h1.
+  answer:
+    kind: regex
+    value: "(flood|every other port|all other ports|out of every port|all the other ports)"
+  hints:
+    - "One setting on that line has been turned off. Work out which part of the switch's job it disables."
+    - "`learning off` stops this port from adding source addresses to the forwarding database. The database is what a lookup consults."
+    - "No entry is ever created for h1, so every lookup for h1 misses. Say what a switch does with a frame whose destination is not in the table."
+  solution: |
+    The forwarding database never holds an entry for h1, no matter how much h1
+    sends. Every frame addressed to h1 misses the lookup and is flooded out of
+    every other port on the bridge.
+
+    The traffic still arrives, which is why nobody notices for months. What you
+    lose is the segmentation: every host on the switch sees every packet meant
+    for h1. Fix it with:
+
+      ip link set eth0 type bridge_slave learning on
+
+    Confirm with `bridge fdb show br br0` after h1 sends one packet.
+  explain: >-
+    Permanent flooding is invisible from the endpoints and obvious from a third
+    host with tcpdump running. That is the test that finds it.
+
+- id: m10.q12
+  type: mcq
+  difficulty: 3
+  tags: [rstp, convergence]
+  timebox_s: 90
+  prompt: >-
+    Why does RSTP 802.1w converge in under a second where 802.1D takes 30, and
+    what is an edge port?
+  choices:
+    a: "RSTP uses faster hardware timers, and an edge port is any port on the root bridge"
+    b: "RSTP replaces the forward delay timers with a handshake between neighbours, and an edge port is a port with a host on it that forwards immediately"
+    c: "RSTP elects several roots at once, and an edge port is a port with root guard enabled"
+    d: "RSTP skips the learning state, and an edge port is a port whose cost has been set to zero"
+  answer: {kind: choice, value: b}
+  hints:
+    - "802.1D waits a fixed time because it has no way to know its neighbour agrees. Ask what would remove the need to wait."
+    - "RSTP adds a proposal and agreement exchange on point to point links, so a port can be told it is safe to forward."
+    - "The second half of the answer is about ports with no switch behind them. Those have no loop to fear, so they can skip the wait entirely."
+  solution: |
+    RSTP replaces the blind timers with an explicit proposal and agreement
+    handshake between neighbouring bridges. A port can be told it is safe to
+    forward instead of waiting out two forward delays.
+
+    An edge port is a port with an end host on it and no switch. It has no loop
+    to prevent, so it forwards as soon as the link comes up. Cisco calls the same
+    idea PortFast. Pair it with BPDU guard, so the moment something on that port
+    does send a BPDU, the port is shut and your assumption is enforced.
+  explain: >-
+    An unprotected edge port is how a hypervisor or a cheap desk switch quietly
+    joins your spanning tree. The speed is worth having, the guard is what makes
+    it safe.

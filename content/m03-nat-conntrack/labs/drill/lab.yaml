@@ -1,0 +1,127 @@
+id: m03.lab.drill
+kind: drill
+title: The port forward that is not
+difficulty: 4
+timebox_s: 1200
+entry: r1
+tags: [nat, conntrack, troubleshooting]
+seed_vars:
+  octet: octet
+  web: "port:8000-8999"
+  pub: "port:9000-9999"
+  fault: "choice:noforward|wrongif|nohairpin|ctports"
+prompt: |
+  This router was built and tested last month and it worked. A change went in
+  and something no longer does.
+
+      web 10.{{octet}}.1.20 --+
+                              |
+      cli 10.{{octet}}.1.30 --+-- eth0 [ r1 ] eth1 --- out 198.51.100.10
+                                  10.{{octet}}.1.1     198.51.100.1
+
+  Three things are supposed to work:
+
+    1. From out:  curl -m5 http://198.51.100.1:{{pub}}/   returns web
+    2. From cli:  curl -m5 http://198.51.100.1:{{pub}}/   returns web
+    3. From cli:  curl -m5 http://198.51.100.10:9999/     returns out, and a
+       second request started while the first connection is still open returns
+       out as well
+
+  web also has an admin port on 2222 which must stay unpublished.
+
+  Start by finding out which of the three is broken, because that alone narrows
+  the fault to one or two candidates. Then use conntrack to decide whether the
+  translation happened at all, and the rule counters to decide what happened to
+  the packet afterwards.
+
+  Repairs that are not repairs, and are checked: setting the forward chain to
+  policy accept, adding a rule that accepts without matching on anything,
+  publishing the admin port, and moving the work onto web, cli or out.
+hints:
+  - "Sort the three flows into working and broken before you read a single rule. A published service that fails from outside and from inside is a different fault from one that fails only from inside, and a fault that leaves the published service alone but breaks traffic going the other way is a third thing again. The pattern of what still works names the layer."
+  - "Two tools answer two different questions. The conntrack table says whether a translation was created and what it rewrote, so read both tuples of every entry. The per-rule counters say what happened to the packet after the translation. A flow that appears in conntrack and never completes points at the filtering rather than at the NAT. A flow that cannot be created at all, while an almost identical one already exists, points at the pool the translation draws from, and conntrack has a statistics view that counts those failures."
+  - |
+    Run these on r1 while you reproduce each flow, and compare against what you
+    expect:
+
+      conntrack -L -p tcp                  is the flow there, and are both
+                                           tuples rewritten the way you meant?
+      conntrack -C                         how many flows are tracked?
+      conntrack -S                         has anything been dropped, or failed
+                                           to insert?
+      nft list ruleset -a                  which counters moved, and which
+                                           stayed at zero?
+      tcpdump -nni eth0 and -nni eth1      did the packet leave, and with which
+                                           source address?
+solution: |
+  Method. Test all three flows first, then let the pattern pick the fault.
+
+    both published flows broken, egress fine   -> the translation happens and
+                                                  nothing accepts the result
+    only the flow from cli broken              -> hairpin
+    no flow out works at all                   -> source NAT on the wrong side
+    one flow out works, a second at the same
+    time does not                              -> the translated source has run
+                                                  out of room
+
+  The four faults and their repairs, all on r1:
+
+    noforward   conntrack shows the flow with a correctly rewritten reply tuple,
+                and the connection still never completes. The forward chain has
+                policy drop and nothing in it accepts the translated packet.
+                Repair: add `ct status dnat accept` to the forward chain. That
+                stays correct when the internal address changes, which matching
+                `ip daddr 10.{{octet}}.1.20 tcp dport {{web}}` does not.
+
+    wrongif     Egress from cli to 198.51.100.10 fails while the published
+                service is fine. The masquerade rule names the inside interface,
+                so packets leave eth1 with a 10.{{octet}}.1.0/24 source and out
+                has no route back.
+                Repair: `oifname "eth1" masquerade`.
+
+    nohairpin   From out it works, from cli it does not. cli receives a reset
+                because web answered it directly from 10.{{octet}}.1.20 instead
+                of through the router.
+                Repair: add the source rewrite for hairpinned requests:
+                  oifname "eth0" ip saddr 10.{{octet}}.1.0/24 \
+                    ip daddr 10.{{octet}}.1.20 tcp dport {{web}} \
+                    snat to 10.{{octet}}.1.1
+
+    ctports     One flow out works. A second one, started while the first is
+                still open, does not, and everything else is fine.
+                `conntrack -L` shows the working flow with a reply tuple whose
+                source port is always the same number,
+                and `conntrack -S` shows insert_failed climbing. The masquerade
+                rule was pinned to a single translated port, so a second flow to
+                the same destination has no free tuple left and is dropped.
+                Repair: take the port range off the rule, so NAT may use the
+                whole ephemeral range:
+                  oifname "eth1" masquerade
+
+  Prove the repair by running all three flows again and reading the counters you
+  expected to move.
+explain: |
+  The four faults sit at four different points of one path, and each leaves a
+  different fingerprint.
+
+  A missing forward rule leaves a perfect conntrack entry and a dead connection,
+  which is the clearest possible demonstration that NAT is not permission. A
+  masquerade on the wrong interface leaves the published service untouched and
+  kills traffic in the opposite direction. A missing hairpin rule fails only for
+  clients that share a subnet with the server. A translated source port pool of
+  one refuses the second flow to a destination while the first is still tracked.
+
+  That last one is SNAT port exhaustion in miniature. On a real router the pool
+  is the whole ephemeral range rather than one port, so it takes tens of
+  thousands of concurrent flows to the same destination to hit it, and the
+  symptom is intermittent failure under load rather than a clean second-request
+  failure. The evidence is the same in both cases: insert_failed in
+  `conntrack -S`, and a reply tuple in `conntrack -L` that shows which port the
+  translation took.
+
+  Its neighbour fault, a full conntrack table, produces the matching signature
+  from the other resource: established flows carry on, new ones are refused, the
+  kernel logs `nf_conntrack: table full, dropping packet`, and `conntrack -C`
+  sits at `net.netfilter.nf_conntrack_max`. You cannot reproduce that one inside
+  a container network namespace, because the table belongs to the host and the
+  limit is read-only there.

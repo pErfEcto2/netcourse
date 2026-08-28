@@ -1,0 +1,8 @@
+id: m09
+title: "VLANs: tagged, untagged and trunks"
+order: 2
+hours: 2.0
+deps: [m01]
+outcome: >-
+  Build a VLAN-segmented L2 network on Linux, and tell from a capture whether a
+  frame was tagged, untagged, or on the wrong VLAN.

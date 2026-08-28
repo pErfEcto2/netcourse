@@ -1,0 +1,16 @@
+# Your progress, your learner seed, lab scratch dirs, gate logs. Personal and
+# machine-specific: never commit this.
+state/
+
+# Not published, by choice. `uv sync` will resolve fresh from pyproject.toml.
+uv.lock
+
+# Environments and caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/

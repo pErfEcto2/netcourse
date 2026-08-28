@@ -1,0 +1,95 @@
+id: m06.lab.guided
+kind: guided
+title: Read the socket state
+difficulty: 2
+timebox_s: 1500
+entry: srv
+tags: [ss, tcp-states, nstat]
+seed_vars:
+  octet: octet
+  port: "port:8100-8199"
+  port2: "port:8200-8299"
+  port3: "port:8300-8399"
+  sport: "port:41000-41999"
+prompt: |
+  Two nodes on one cable.
+
+      cli 10.{{octet}}.6.10 ----- 10.{{octet}}.6.20 srv
+
+  Every step below leaves a socket in a state you can see with `ss`. Produce the
+  state, then read it back. Two helper programs are already in /lab on both nodes:
+
+      /lab/listen.py PORT BACKLOG serve    accepts, and closes when the peer closes
+      /lab/listen.py PORT BACKLOG accept   accepts, and never closes
+      /lab/listen.py PORT BACKLOG queue    listens, never accepts
+      /lab/burst.py  HOST PORT COUNT       opens COUNT connections at once
+
+  Step 1. On srv, start a well behaved server on port {{port}}:
+          python3 /lab/listen.py {{port}} 5 serve
+          Read it back with: ss -lnt 'sport = :{{port}}'
+
+  Step 2. From cli, open a connection to srv:{{port}} pinned to source port
+          {{sport}}, and leave it open:
+          nc -p {{sport}} 10.{{octet}}.6.20 {{port}}
+          Find it from srv with: ss -tino state established 'sport = :{{port}}'
+
+  Step 3. Open a second connection from cli to the same port, then kill the
+          client end. The side that closes first holds TIME_WAIT, so it must
+          appear on cli:  ss -tan state time-wait 'dport = :{{port}}'
+
+  Step 4. On srv run: python3 /lab/listen.py {{port2}} 5 accept
+          Connect from cli, then kill the client. That server never calls
+          close(), so srv is left holding the descriptor:
+          ss -tan state close-wait 'sport = :{{port2}}'
+
+  Step 5. On srv run: python3 /lab/listen.py {{port3}} 1 queue
+          That is an accept queue of one, and nothing ever drains it. From cli:
+          python3 /lab/burst.py 10.{{octet}}.6.20 {{port3}} 10
+          Then on srv find the counter that recorded the drops:
+          nstat -az | grep -E 'Listen(Overflows|Drops)'
+steps:
+  - {id: listen,     title: "srv listens on {{port}}"}
+  - {id: est,        title: "cli holds a connection from source port {{sport}}"}
+  - {id: timewait,   title: "cli holds a TIME_WAIT for {{port}}"}
+  - {id: closewait,  title: "srv holds a CLOSE_WAIT for {{port2}}"}
+  - {id: tinyq,      title: "srv listens on {{port3}} with an accept queue of 1"}
+  - {id: overflow,   title: "TcpExtListenOverflows on srv is above zero"}
+hints:
+  - "Each step asks you to create one condition and then observe it. Work out which end of the connection owns each state before you type anything."
+  - "`ss -lnt` for listening sockets, `ss -tan state <name>` for a specific state, and `nstat -az` for the counters. Run them on the node that owns the socket, not on the other one."
+  - "State names for ss are lower case with hyphens: `state time-wait`, `state close-wait`. Filters take the local port as `sport = :N` and the remote port as `dport = :N`."
+solution: |
+  On srv:
+    nohup python3 /lab/listen.py {{port}} 5 serve >/dev/null 2>&1 &
+    nohup python3 /lab/listen.py {{port2}} 5 accept >/dev/null 2>&1 &
+    nohup python3 /lab/listen.py {{port3}} 1 queue >/dev/null 2>&1 &
+    ss -lnt
+
+  On cli:
+    nohup nc -p {{sport}} 10.{{octet}}.6.20 {{port}} </dev/null >/dev/null 2>&1 &
+
+    nc 10.{{octet}}.6.20 {{port}} </dev/null &     # then kill this one
+    kill %1
+    ss -tan state time-wait 'dport = :{{port}}'
+
+    nc 10.{{octet}}.6.20 {{port2}} </dev/null &    # then kill this one too
+    kill %1
+
+    python3 /lab/burst.py 10.{{octet}}.6.20 {{port3}} 10
+
+  Back on srv:
+    ss -tan state close-wait 'sport = :{{port2}}'
+    nstat -az | grep -E 'Listen(Overflows|Drops)'
+
+  TIME_WAIT lands on cli because cli closed first and the serve mode listener
+  closed straight back. CLOSE_WAIT lands on srv because the accept mode listener
+  took the connection and never called close(). Same kernel, same wire, two
+  different application behaviours.
+explain: |
+  The two close states are mirror images and only one of them is a bug. TIME_WAIT
+  on the closing side is the protocol working: the kernel holds the four-tuple for
+  60 seconds so a delayed duplicate cannot land in a new connection. CLOSE_WAIT is
+  a descriptor the application forgot, and no kernel setting will clear it.
+
+  The accept queue drop in step 5 produces no log line anywhere. The client sees a
+  connect that hangs. Only TcpExtListenOverflows names it.

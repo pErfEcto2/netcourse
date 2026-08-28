@@ -1,0 +1,85 @@
+id: m06.lab.drill
+kind: drill
+title: The burst fails and nothing is logged
+difficulty: 4
+timebox_s: 1200
+entry: cli
+tags: [troubleshooting, rp_filter, backlog, ports]
+seed_vars:
+  octet: octet
+  port: "port:9100-9199"
+  load: "int:24-40"
+  fault: "choice:rpf|ports|backlog"
+prompt: |
+  Four nodes. srv is dual homed, and there are two ways between the client
+  network and the server network.
+
+      cli 10.{{octet}}.9.10 --+-- r1 --- 10.{{octet}}.1.20 srv eth0
+                              |
+                              +-- r2 --- 10.{{octet}}.2.20 srv eth1
+
+  cli routes through r1 by default. srv listens on port {{port}}.
+
+  This worked last week. Now a burst of {{load}} clients that all connect at the
+  same moment loses connections, and there is nothing in any application log.
+  Reproduce it:
+
+      python3 /lab/burst.py 10.{{octet}}.1.20 {{port}} {{load}}
+
+  It prints how many of the {{load}} connections completed. You want all of them.
+
+  Find the cause and fix it. Three rules:
+    - Correct the routing. Do not switch rp_filter off on srv, and do not put it
+      in loose mode.
+    - The client's routing is correct. It must still leave through r1.
+    - Fix the fault. Do not paper over it by giving a node a second address.
+
+  /proc/sys is read-only inside these containers. Run
+  `mount -o remount,rw /proc/sys` on a node before `sysctl -w` there.
+
+  Write down what you think is wrong before you change anything.
+hints:
+  - "Three things must all be true for a burst to survive: the packets must reach the server, the server must have room to park them, and the client must have a source port for each one. Decide which of the three is missing before you touch anything."
+  - "Test one connection with ping and nc first, then the whole burst. If one connection also fails, the packets are being dropped on the path, so read `ip route get` on srv and `nstat -az` for a filter counter. If one connection works and the burst does not, read `ss -lnt` on srv and `sysctl net.ipv4.ip_local_port_range` on cli."
+  - "One of these is wrong: srv sends its replies to the client network out of eth1 while the packets arrive on eth0, or cli has an ip_local_port_range only a few ports wide, or net.core.somaxconn on srv clamps the listen backlog to almost nothing. Compare each against the node that is healthy."
+solution: |
+  Bisect by size before you bisect by node. One connection tells you about the
+  path, {{load}} connections tell you about the queues.
+
+    ping -c1 10.{{octet}}.1.20                 # from cli: does anything arrive at all
+    nstat -az | grep -E 'ReversePath|Listen'   # on srv: which counter is moving
+    ip route get 10.{{octet}}.9.10             # on srv: which interface replies leave by
+    ss -lnt 'sport = :{{port}}'                # on srv: Send-Q is the accept queue
+    sysctl net.ipv4.ip_local_port_range        # on cli: how many source ports exist
+
+  The three faults and their fixes:
+
+    asymmetric return path
+      Packets arrive on eth0 and the route back to the client leaves by eth1, so
+      strict reverse path filtering drops every one of them. TcpExtIPReversePathFilter
+      counts it.
+        ip route replace 10.{{octet}}.9.0/24 via 10.{{octet}}.1.1
+
+    ephemeral ports exhausted
+      A range a handful of ports wide means a handful of concurrent connections,
+      then EADDRNOTAVAIL.
+        mount -o remount,rw /proc/sys
+        sysctl -w net.ipv4.ip_local_port_range="32768 60999"
+
+    accept queue clamped
+      net.core.somaxconn is smaller than the burst, so the effective queue is too,
+      and TcpExtListenOverflows climbs.
+        mount -o remount,rw /proc/sys
+        sysctl -w net.core.somaxconn=1024
+        kill $(cat /lab/qsrv.pid)
+        nohup python3 /lab/qsrv.py {{port}} >/dev/null 2>&1 & echo $! > /lab/qsrv.pid
+
+  Setting rp_filter to 0 makes the first fault disappear and leaves you with a
+  server that accepts spoofed packets and a return path still crossing the wrong
+  router. Fix the route.
+explain: |
+  All three faults report as "it fails sometimes, under load, with no errors".
+  They are separated by which counter moves, and each has a different one:
+  TcpExtIPReversePathFilter for the filtered path, TcpExtListenOverflows for the
+  queue, and nothing at all for the ports, because that failure happens in the
+  client's own connect() call and never reaches the wire.

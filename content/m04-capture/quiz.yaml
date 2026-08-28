@@ -1,0 +1,420 @@
+- id: m04.q01
+  type: mcq
+  difficulty: 2
+  tags: [capture, nat, placement]
+  timebox_s: 90
+  prompt: >-
+    A client at 10.20.1.10 says it never got a reply. The router r1 masquerades
+    the client network on its outside interface eth1. You want to prove the
+    request left the client with the client's own address on it. Where do you
+    capture?
+  choices:
+    a: "r1 eth1, the outside interface, because that is where the packet leaves"
+    b: "r1 eth0, the inside interface, because NAT has not rewritten the source yet"
+    c: "the server's interface, because that is where the request must arrive"
+    d: "anywhere, NAT does not change what tcpdump records"
+  answer: {kind: choice, value: b}
+  hints:
+    - "Address translation happens inside the router. Pick the side of it where the original address still exists."
+    - "Masquerade rewrites the source in POSTROUTING, so the outside interface only ever shows the translated address."
+    - "Capture on the interface facing the client. The other side would show r1's own address as the source, which proves nothing about the client."
+  solution: |
+    r1 eth0, the inside interface.
+
+    The outside capture is still worth taking, as a second file. The pair is the
+    evidence:
+      inside  shows 10.20.1.10 -> server
+      outside shows r1's outside address -> server
+    Together they prove the request reached r1 and left it translated. Either
+    file alone proves half of that.
+  explain: >-
+    Choose the capture point by asking which transforms sit between it and the
+    fact you want to establish. NAT and filtering are both transforms.
+
+- id: m04.q02
+  type: fill
+  difficulty: 3
+  tags: [bpf, tcpdump]
+  timebox_s: 120
+  prompt: >-
+    The link is busy and you want only connection setup and teardown: every
+    packet with SYN or RST set, payload excluded. Write the capture filter
+    expression, using the tcpflags accessor.
+  answer:
+    kind: exact
+    value: "tcp[tcpflags] & (tcp-syn|tcp-rst) != 0"
+    accept:
+      - "tcp[tcpflags] & (tcp-syn|tcp-rst) != 0"
+      - "tcp[tcpflags] & (tcp-rst|tcp-syn) != 0"
+      - "tcp[tcpflags]&(tcp-syn|tcp-rst)!=0"
+      - "tcp[13] & 6 != 0"
+      - "tcp[13]&6!=0"
+  hints:
+    - "You want to match on flag bits alone, so the filter has to read one byte of the TCP header rather than a named field."
+    - "tcpdump exposes that byte as tcp[tcpflags], and names the bits tcp-syn, tcp-rst, tcp-ack and so on. Combine bits with a bitwise or, then compare the result."
+    - "tcp[tcpflags] & (tcp-___|tcp-___) != 0"
+  solution: |
+    tcp[tcpflags] & (tcp-syn|tcp-rst) != 0
+
+    Read it as: take the flags byte, keep only the SYN and RST bits, and match
+    when what is left is not zero. The numeric form tcp[13] & 6 != 0 is the same
+    filter, because SYN is bit 1 and RST is bit 2.
+
+    Full command:
+      tcpdump -ni eth0 'tcp[tcpflags] & (tcp-syn|tcp-rst) != 0'
+  explain: >-
+    Comparing to != 0 matters. tcp[tcpflags] == tcp-syn matches only a bare SYN,
+    so it silently misses every SYN-ACK, and that is the packet you usually want.
+
+- id: m04.q03
+  type: predict_output
+  difficulty: 3
+  tags: [offload, capture]
+  timebox_s: 120
+  given: |
+    $ tcpdump -nni eth0 -c4 'port 9000'
+    12:04:11.317021 IP 10.20.1.10.51044 > 10.20.2.10.9000: Flags [.], seq 1:16385, length 16384
+    12:04:11.317194 IP 10.20.1.10.51044 > 10.20.2.10.9000: Flags [.], seq 16385:32769, length 16384
+    12:04:11.317410 IP 10.20.2.10.9000 > 10.20.1.10.51044: Flags [.], ack 32769, win 2050
+    12:04:11.317600 IP 10.20.1.10.51044 > 10.20.2.10.9000: Flags [P.], seq 32769:49153, length 16384
+    $ ip -br link show eth0
+    eth0  UP  02:00:00:00:0a:01 <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500
+  prompt: >-
+    The interface MTU is 1500 and the capture shows 16384-byte segments. Name the
+    kernel feature responsible, and give the command that turns it off before you
+    capture again.
+  answer:
+    kind: regex
+    value: "(tso|gso|offload|segmentation).*(ethtool)|ethtool.*(tso|gso|off)"
+  hints:
+    - "Nothing on the wire was that big. The capture point sees the packet at a moment when it is still one large buffer."
+    - "Segmentation is being done later, by the driver or the card, after tcpdump has already recorded the buffer. The feature has a three letter name and ethtool controls it."
+    - "ethtool -K eth0 gso off tso off ___ off , then capture again and check the largest frame."
+  solution: |
+    TCP segmentation offload, with generic segmentation offload behind it. The
+    kernel hands the stack one 16 KB buffer and the cut into 1500-byte frames
+    happens after the tap point.
+
+      ethtool -K eth0 gso off tso off gro off
+      ethtool -k eth0 | grep -E 'segmentation-offload|receive-offload'
+
+    Capture again. Every frame should now be 1514 bytes or less.
+  explain: >-
+    GRO does the same thing on the receive side, merging arrivals before tcpdump
+    sees them. Leave offloads off only while you capture, because they are worth
+    real throughput.
+
+- id: m04.q04
+  type: pcap
+  difficulty: 2
+  tags: [reading, zero-window]
+  timebox_s: 120
+  given: |
+    file: content/m04-capture/pcaps/zero-window.pcap
+    10.20.1.10 is uploading to 10.20.2.10 port 9000. Captured at the client.
+
+    $ tshark -r zero-window.pcap -T fields -e frame.number -e frame.time_relative \
+        -e ip.src -e tcp.flags.str -e tcp.len -e tcp.window_size_value
+    1  0.000000  10.20.1.10  ......S.     0  64240
+    2  0.000400  10.20.2.10  ....A.S.     0   4096
+    3  0.000500  10.20.1.10  ....A...     0  64240
+    4  0.000700  10.20.1.10  ....AP..  1448  64240
+    5  0.001000  10.20.2.10  ....A...     0   2648
+    6  0.001200  10.20.1.10  ....AP..  1448  64240
+    7  0.001500  10.20.2.10  ....A...     0   1200
+    8  0.001700  10.20.1.10  ....AP..  1200  64240
+    9  0.002000  10.20.2.10  ....A...     0      0
+    10 0.202000  10.20.1.10  ....A...     1  64240
+    11 0.202300  10.20.2.10  ....A...     0      0
+    12 0.602300  10.20.1.10  ....A...     1  64240
+  prompt: >-
+    The transfer stops after 4096 bytes and never resumes. Name the TCP condition
+    the capture shows, in two words.
+  answer:
+    kind: regex
+    value: "zero.?window"
+  hints:
+    - "Read the last column. It is the receiver telling the sender how much room is left."
+    - "The window_size_value from 10.20.2.10 falls with every segment and then reaches a value that forbids the sender from sending anything at all."
+    - "The condition is named after that value: ____ window. Frames 10 and 12 are the sender probing to ask whether it has re-opened."
+  solution: |
+    Zero window.
+
+    The receiver advertised 4096 bytes of room, the sender filled it in three
+    segments, and the window reached 0. Frames 10 and 12 are zero window probes,
+    one byte each, with the gap doubling. The receiver answers each one with
+    win=0 again.
+
+    Find them directly:
+      tshark -r zero-window.pcap -Y 'tcp.analysis.zero_window'
+
+    The network is healthy. No retransmissions, no loss, sub-millisecond RTT.
+    The application on 10.20.2.10 accepted the connection and stopped reading
+    its socket. Take this one to whoever owns that application.
+  explain: >-
+    Zero window is the one pattern that lets you clear the network completely in
+    a single screen. The receiver is stating the fault in its own header.
+
+- id: m04.q05
+  type: pcap
+  difficulty: 4
+  tags: [reading, rst, forensics]
+  timebox_s: 150
+  given: |
+    file: content/m04-capture/pcaps/middlebox-rst.pcap
+    curl on 10.20.1.10 fetching http://10.20.2.10:8080/report.bin, one router in
+    the path. Captured at the client.
+
+    $ tshark -r middlebox-rst.pcap -T fields -e frame.number -e ip.src \
+        -e ip.ttl -e tcp.flags.str -e tcp.len
+    1  10.20.1.10  64  ......S.    0
+    2  10.20.2.10  63  ....A.S.    0
+    3  10.20.1.10  64  ....A...    0
+    4  10.20.1.10  64  ....AP..   88
+    5  10.20.2.10  64  ....A.R.    0
+
+    The server administrator says the application logged nothing at all and its
+    own capture shows no reset.
+  prompt: >-
+    Frame 5 carries the server's address. Name the IP header field that proves
+    the server did not send it.
+  answer:
+    kind: regex
+    value: "(ttl|time.to.live)"
+  hints:
+    - "Two frames claim to come from 10.20.2.10 and one column disagrees between them."
+    - "The field is in the IP header, not the TCP header, and every router on the path decrements it."
+    - "Frame 2 came from the server with ___=63. Frame 5 claims the same source with ___=64. Count the hops each one crossed."
+  solution: |
+    The IP TTL.
+
+    The genuine SYN-ACK in frame 2 arrived with ttl=63, so it crossed one router.
+    The reset in frame 5 arrived with ttl=64, so it crossed none. It was born on
+    the client's own segment, or on the router itself, and it wears the server's
+    address because whoever wrote it chose to.
+
+      tshark -r middlebox-rst.pcap -Y 'tcp.flags.reset==1' -T fields -e ip.src -e ip.ttl
+
+    The other half of the proof is the server's own capture: the request never
+    arrived there. Client fine, server fine, network guilty.
+  explain: >-
+    A source address in a reset is a claim, not evidence. TTL, IP ID sequence and
+    the absence of the flow in the far capture are what turn it into a fact.
+
+- id: m04.q06
+  type: numeric
+  difficulty: 3
+  tags: [handshake, mss]
+  timebox_s: 120
+  given: |
+    $ tshark -r c.pcap -Y 'tcp.flags.syn==1' -T fields -e ip.src -e tcp.options.mss_val
+    10.20.1.10   1360
+    10.20.2.10   1460
+  prompt: >-
+    The client announced an MSS of 1360 on an ethernet path where you expected
+    1460. Assuming a normal IPv4 TCP header with no options in the data packets,
+    what MTU does 1360 correspond to?
+  answer:
+    kind: numeric
+    fields:
+      mtu: {value: "1400", tolerance: 0}
+  hints:
+    - "MSS counts payload only. An MTU counts payload plus the two headers in front of it."
+    - "Add the IPv4 header and the TCP header back on: 20 bytes each."
+    - "1360 + 20 + 20 = ____"
+  solution: |
+    1400.
+
+    MSS = MTU - 20 (IPv4) - 20 (TCP), so MTU = 1360 + 40 = 1400.
+
+    A client announcing 1360 on an ethernet segment did not decide that by
+    itself. Either its interface MTU is 1400, or something in the path rewrote
+    the option on the way past. Both are worth knowing, and the next module is
+    about which.
+  explain: >-
+    The MSS a host puts in its SYN is what it is willing to receive. The other
+    side obeys it, so a clamped value in one direction limits the opposite
+    direction of data.
+
+- id: m04.q07
+  type: order_steps
+  difficulty: 2
+  tags: [method, capture]
+  timebox_s: 120
+  prompt: >-
+    You have one chance to capture a fault that appears twice a day. Put the
+    steps in the order that gives you a usable file.
+  steps:
+    a: "reproduce the fault, or wait for it"
+    b: "turn the offloads off on the capture interface"
+    c: "start tcpdump with a capture filter and a ring buffer"
+    d: "pull the evidence out with tshark -Y and -T fields"
+  answer: {kind: order, value: ["b", "c", "a", "d"]}
+  hints:
+    - "Two of these have to be true before the fault happens, and one of them changes the interface itself."
+    - "The interface setting must be in place before tcpdump starts, because tcpdump records whatever the stack hands it at that moment."
+    - "Offloads off, then capture running, then the event, then analysis. Answer as four letters: b c a d"
+  solution: |
+    b c a d
+
+      ethtool -K eth0 gso off tso off gro off
+      tcpdump -ni eth0 -s0 -W 20 -C 100 -w /var/tmp/ring.pcap 'host 10.20.2.10'
+      (wait for the fault)
+      tshark -r /var/tmp/ring.pcap -Y 'tcp.analysis.flags' -T fields -e frame.number
+
+    Getting b after c gives you a file where the early packets are merged
+    buffers and the late ones are real frames, which is worse than either.
+  explain: >-
+    A capture you have to repeat is a capture that cost you a day. The order is
+    the whole trick, and it is the same order every time.
+
+- id: m04.q08
+  type: mcq
+  difficulty: 2
+  tags: [tcpdump, ring-buffer]
+  timebox_s: 90
+  prompt: >-
+    You need to run a capture for three days on a box with 40 GB free. What does
+    `tcpdump -ni eth0 -W 20 -C 100 -w /var/tmp/ring.pcap 'port 443'` do?
+  choices:
+    a: "Stops after 20 files of 100 packets each"
+    b: "Rotates through 20 files of about 100 MB, overwriting the oldest, so the capture never exceeds about 2 GB"
+    c: "Keeps 100 files and stops after 20 minutes"
+    d: "Writes one file and truncates it every 100 seconds"
+  answer: {kind: choice, value: b}
+  hints:
+    - "The two flags set a size and a count. Together they bound the total, which is the point of running for three days."
+    - "-C is a file size in millions of bytes, -W is how many files are kept before the oldest is reused."
+    - "20 files times about 100 MB each. Work out the ceiling and what happens to file 21."
+  solution: |
+    It rotates through 20 files of roughly 100 MB, about 2 GB total, and the
+    oldest file is overwritten once file 21 is needed.
+
+      tcpdump -ni eth0 -s0 -W 20 -C 100 -w /var/tmp/ring.pcap 'port 443'
+
+    Add -s0 so full frames are kept, and -Z to drop privileges if the capture is
+    running unattended. When the fault fires, stop the capture immediately: the
+    ring keeps only the recent past, and it is still overwriting.
+  explain: >-
+    A long hunt fails in one of two ways: the disk fills, or the ring wrapped
+    past the event before anyone noticed. Sizing -C and -W is how you trade
+    between them.
+
+- id: m04.q09
+  type: fill
+  difficulty: 3
+  tags: [tshark]
+  timebox_s: 120
+  prompt: >-
+    You are on a server over SSH with no GUI and you need to read what the two
+    sides of the first TCP conversation in c.pcap actually said, as text. Give
+    the tshark argument that does it.
+  answer:
+    kind: exact
+    value: "-z follow,tcp,ascii,0"
+    accept:
+      - "-z follow,tcp,ascii,0"
+      - "z follow,tcp,ascii,0"
+      - "follow,tcp,ascii,0"
+      - "-q -z follow,tcp,ascii,0"
+      - "-z follow,tcp,ascii,0 -q"
+  hints:
+    - "This is the command line version of the menu item that reassembles a conversation into one readable block."
+    - "It is one of tshark's statistics outputs, so it goes behind -z, and it needs three things after the name: the protocol, the output encoding and which stream."
+    - "-z follow,tcp,_____,0 . The 0 is the stream index, counted from the first conversation in the file."
+  solution: |
+    tshark -r c.pcap -q -z follow,tcp,ascii,0
+
+    -q suppresses the per-packet lines so only the reassembled stream prints.
+    Find the stream index first when the file has more than one conversation:
+
+      tshark -r c.pcap -q -z conv,tcp
+
+    conv,tcp ranks conversations by bytes, which is usually how you find the one
+    that matters.
+  explain: >-
+    Reassembly answers questions a packet list cannot: whether the request was
+    truncated, what status line came back, and whether the payload was TLS or
+    plaintext.
+
+- id: m04.q10
+  type: predict_output
+  difficulty: 4
+  tags: [reading, loss, recovery]
+  timebox_s: 150
+  given: |
+    $ tshark -r c.pcap -T fields -e frame.number -e frame.time_relative \
+        -e ip.src -e tcp.seq -e tcp.ack -e tcp.len
+    41  0.104  10.20.2.10  44929  1  1448
+    42  0.104  10.20.2.10  47825  1  1448
+    43  0.105  10.20.1.10      1  44929     0
+    44  0.105  10.20.2.10  49273  1  1448
+    45  0.105  10.20.1.10      1  44929     0
+    46  0.106  10.20.2.10  50721  1  1448
+    47  0.106  10.20.1.10      1  44929     0
+    48  0.106  10.20.2.10  43481  1  1448
+  prompt: >-
+    Frames 43, 45 and 47 all acknowledge byte 44929. Frame 48 carries sequence
+    43481, which the sender already sent. Name the recovery mechanism that
+    produced frame 48, and say what it tells you about the delay cost.
+  answer:
+    kind: regex
+    value: "fast.?retransmi"
+  hints:
+    - "The receiver repeated the same acknowledgement three times. That repetition is a signal, not noise."
+    - "Three duplicate ACKs are the trigger for one specific sender behaviour, and the alternative to it is waiting for a timer to expire."
+    - "It is the ____ retransmit path. Compare the timestamps of frames 41 and 48 to see what it saved you."
+  solution: |
+    Fast retransmit.
+
+    Three duplicate ACKs for byte 44929 told the sender that segment 43481 was
+    missing while later segments were arriving. It resent immediately, at
+    t=0.106, two milliseconds after the loss. The alternative is the
+    retransmission timeout, which in Linux starts at 200 ms and doubles.
+
+      tshark -r c.pcap -Y 'tcp.analysis.fast_retransmission'
+      tshark -r c.pcap -Y 'tcp.analysis.duplicate_ack_num >= 3'
+
+    Fast retransmit needs later segments to keep arriving, so it fails exactly
+    when it would help most: at the end of a transfer, or in a burst loss that
+    takes the whole window.
+  explain: >-
+    Retransmissions alone do not tell you how much time was lost. Retransmission
+    plus duplicate ACKs is cheap recovery. Retransmission after a silent gap of
+    200 ms or more is an RTO, and the user sees that one.
+
+- id: m04.q11
+  type: fill
+  difficulty: 2
+  tags: [tshark, display-filter]
+  timebox_s: 90
+  prompt: >-
+    Give the tshark display filter that selects every packet Wireshark's own
+    analysis marked as a retransmission.
+  answer:
+    kind: exact
+    value: "tcp.analysis.retransmission"
+    accept:
+      - "tcp.analysis.retransmission"
+      - "-Y tcp.analysis.retransmission"
+      - "-Y 'tcp.analysis.retransmission'"
+  hints:
+    - "This is not a header field. It is a verdict the dissector reached by tracking sequence numbers across the whole file."
+    - "Those verdicts live under a tcp.analysis prefix, and each one is named after the condition it detected."
+    - "tcp.analysis.____________ . The sibling names are duplicate_ack, zero_window, out_of_order and fast_retransmission."
+  solution: |
+    tcp.analysis.retransmission
+
+      tshark -r c.pcap -Y 'tcp.analysis.retransmission' -T fields \
+        -e frame.time_relative -e ip.src -e tcp.seq
+
+    Related verdicts worth knowing by heart:
+      tcp.analysis.duplicate_ack        the receiver is missing something
+      tcp.analysis.fast_retransmission  recovery without waiting for a timer
+      tcp.analysis.out_of_order         arrived late, not lost
+      tcp.analysis.zero_window          the receiving application stopped reading
+      tcp.analysis.flags                any of the above, for a first look
+  explain: >-
+    These are inferences, not facts on the wire. A capture that starts mid-flow
+    makes the dissector guess wrong, which is one more reason to start the
+    capture before you reproduce the fault.

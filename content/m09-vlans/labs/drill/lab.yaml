@@ -1,0 +1,83 @@
+id: m09.lab.drill
+kind: drill
+title: One VLAN segment, one fault
+difficulty: 4
+timebox_s: 1200
+entry: h1
+tags: [vlan, troubleshooting, bridge]
+seed_vars:
+  octet: octet
+  vlan_a: "int:10-99"
+  vlan_b: "int:100-199"
+  fault: "choice:trunk|pvid|vlan1|subif|mtu"
+prompt: |
+  This VLAN segment worked yesterday. Someone changed one thing.
+
+      h1  eth0 --- eth0 [ sw ] eth2 --- eth0  h3
+      h2  eth0 --- eth1
+
+      VLAN {{vlan_a}}   10.{{octet}}.{{vlan_a}}.0/24    h1 .11, h3 .13
+      VLAN {{vlan_b}}   10.{{octet}}.{{vlan_b}}.0/24    h2 .12, h3 .13
+
+  How it is meant to behave:
+    - h1 reaches 10.{{octet}}.{{vlan_a}}.13, including with full size packets.
+    - h2 reaches 10.{{octet}}.{{vlan_b}}.13, including with full size packets.
+    - h1 cannot reach h2, because they are in different VLANs.
+
+  Find the fault and repair it. Repair the actual fault. Turning vlan_filtering
+  off, putting both hosts in one VLAN, or running a second cable to h3 all make
+  a ping succeed and all count as wrong.
+
+  Before you change anything, write down what you think is broken. You will be
+  asked for it if you open the last hint.
+hints:
+  - "Three things have to agree on a VLAN id before traffic crosses this segment: where an untagged frame is classified, which ids the shared cable is allowed to carry, and which id the far end expects. A fourth thing decides how big a frame may be. Work out which of the four is lying before you type a repair."
+  - "Two commands hold all the evidence. `bridge vlan show` on sw prints every port with its ids, its PVID and whether egress is untagged. `ip -d link show` on h3 prints the real vlan id of a subinterface, which is not always the id in its name. For size, compare `ip -br link` MTUs and try `ping -M do -s 1472`."
+  - "Check in this order: is h1's port still PVID {{vlan_a}} and out of VLAN 1, is h2's port still PVID {{vlan_b}} and out of VLAN 1, does eth2 list both {{vlan_a}} and {{vlan_b}} tagged, does h3 have real ids {{vlan_a}} and {{vlan_b}}, and is every MTU on h3 still 1500. Exactly one of those is wrong."
+solution: |
+  Bisect by asking what still works.
+
+    h1: ping 10.{{octet}}.{{vlan_a}}.13     VLAN {{vlan_a}} end to end
+    h2: ping 10.{{octet}}.{{vlan_b}}.13     VLAN {{vlan_b}} end to end
+    h1: ping 10.{{octet}}.{{vlan_b}}.12     must fail, and if it does not, the leak is the fault
+    h1: ping -M do -s 1472 10.{{octet}}.{{vlan_a}}.13   small works and big does not means MTU
+
+  Then read the two tables:
+
+    sw: bridge vlan show
+    h3: ip -d link show ; ip -br link
+
+  The five faults and their repairs:
+
+    a vid missing from the trunk
+        bridge vlan add dev eth2 vid {{vlan_b}}
+
+    the wrong PVID on an access port
+        bridge vlan del dev eth0 vid <wrong>
+        bridge vlan add dev eth0 vid {{vlan_a}} pvid untagged
+
+    VLAN 1 left as the PVID, so both hosts leak into it
+        bridge vlan del dev eth0 vid 1
+        bridge vlan del dev eth1 vid 1
+        bridge vlan add dev eth0 vid {{vlan_a}} pvid untagged
+        bridge vlan add dev eth1 vid {{vlan_b}} pvid untagged
+
+    a subinterface built with the wrong id
+        ip link del eth0.{{vlan_b}}
+        ip link add link eth0 name eth0.{{vlan_b}} type vlan id {{vlan_b}}
+        ip addr add 10.{{octet}}.{{vlan_b}}.13/24 dev eth0.{{vlan_b}}
+        ip link set eth0.{{vlan_b}} up
+
+    an MTU too low for a tagged frame
+        ip link set eth0 mtu 1500
+        ip link set eth0.{{vlan_a}} mtu 1500
+        ip link set eth0.{{vlan_b}} mtu 1500
+
+  The last one has a sting: lowering a parent MTU drags its VLAN children down
+  with it, and raising the parent again leaves them where they fell.
+explain: |
+  Four of these five faults produce the same symptom, a ping that times out, and
+  they are told apart by reading state rather than by trying things. Two tables
+  answer everything: `bridge vlan show` for what the switch believes, `ip -d link
+  show` for what the host believes. The fifth fault is the one that teaches the
+  most, because small packets keep working and only full size ones disappear.

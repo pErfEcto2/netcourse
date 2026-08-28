@@ -1,0 +1,90 @@
+id: m07.lab.guided
+kind: guided
+title: Trace one query across the whole path
+difficulty: 2
+timebox_s: 1500
+entry: cli
+tags: [dns, dig, unbound, bind]
+seed_vars:
+  octet: octet
+  zone: "choice:acme|globex|initech|hooli|umbrella|contoso"
+  host: "choice:www|shop|portal|intranet"
+  last: "int:40-79"
+  host2: "choice:api|mail|git|wiki"
+  last2: "int:80-119"
+prompt: |
+  Three nodes on one segment.
+
+      cli  10.{{octet}}.3.10     you
+      res  10.{{octet}}.3.53     recursive resolver, unbound
+      auth 10.{{octet}}.3.54     authoritative server for {{zone}}.internal, bind
+
+  The config files are written and nothing is running. Containers have no
+  systemd, so you start daemons directly and they daemonise themselves.
+
+  Step 1. On auth, start the authoritative server:
+            named -c /lab/named.conf
+          From cli, ask it directly and read the flags line:
+            dig +norecurse @10.{{octet}}.3.54 {{host}}.{{zone}}.internal A
+          It must answer 10.{{octet}}.3.{{last}} with aa in the flags.
+
+  Step 2. On res, start the resolver:
+            unbound -c /lab/unbound.conf
+          From cli, ask the resolver for the same name:
+            dig @10.{{octet}}.3.53 {{host}}.{{zone}}.internal A
+          Same address, but the flags now say ra and not aa. That difference is
+          the whole lesson: one answer came from a zone file, one from a resolver.
+
+  Step 3. Point the client's stub at the resolver, not at the authoritative
+          server, then use the system path rather than dig:
+            printf 'nameserver 10.{{octet}}.3.53\nsearch {{zone}}.internal\n' > /etc/resolv.conf
+            getent hosts {{host}}.{{zone}}.internal
+
+  Step 4. Add a second name to the zone. Edit /lab/db.zone on auth, add
+            {{host2}}   IN  A   10.{{octet}}.3.{{last2}}
+          bump the serial in the SOA, and reload:
+            kill -HUP $(cat /lab/named.pid)
+          Then confirm the new name resolves through res, not only through auth.
+steps:
+  - {id: auth,       title: "auth answers for {{zone}}.internal with aa"}
+  - {id: resolver,   title: "res answers the same name recursively"}
+  - {id: stub,       title: "getent on cli resolves the name"}
+  - {id: added,      title: "{{host2}}.{{zone}}.internal resolves through res"}
+  - {id: serial,     title: "the SOA serial was bumped"}
+hints:
+  - "Work outwards. Start at the server that owns the data, then the server that fetches it for you, then the client that asks. Each stage has to work before the next one can."
+  - "`dig @<server>` chooses which server you ask. `+norecurse` asks a server to answer from what it holds. `getent hosts` goes through /etc/nsswitch.conf and /etc/resolv.conf instead of speaking DNS directly. The zone file lives at /lab/db.zone and named reloads on SIGHUP."
+  - "named -c /lab/named.conf on auth, unbound -c /lab/unbound.conf on res, and a resolv.conf on cli whose nameserver is the resolver's address. For step 4, the serial is the first number inside the SOA parentheses and it must go up, or the reload is a no-op."
+solution: |
+  On auth:
+    named -c /lab/named.conf
+    dig +norecurse @127.0.0.1 {{host}}.{{zone}}.internal A     # expect aa
+
+  On res:
+    unbound -c /lab/unbound.conf
+
+  On cli:
+    printf 'nameserver 10.{{octet}}.3.53\nsearch {{zone}}.internal\n' > /etc/resolv.conf
+    dig @10.{{octet}}.3.53 {{host}}.{{zone}}.internal A        # expect ra, no aa
+    getent hosts {{host}}.{{zone}}.internal
+
+  Back on auth, edit /lab/db.zone:
+    - change the serial 2026010101 to 2026010102
+    - add the line:   {{host2}}   IN  A   10.{{octet}}.3.{{last2}}
+    kill -HUP $(cat /lab/named.pid)
+
+  On cli:
+    dig +short @10.{{octet}}.3.53 {{host2}}.{{zone}}.internal A
+
+  If the resolver still says NXDOMAIN for a name you queried before you added it,
+  that is a cached negative answer, not a stale zone. Restart unbound or wait out
+  the negative TTL from the SOA.
+explain: |
+  Two lines in the flags carry most of the diagnosis. aa means the answer came out
+  of a zone file on a server that holds the zone. ra with no aa means a resolver
+  answered, from its cache or from a lookup it did for you. When those two servers
+  disagree, the gap between them is where the fault lives.
+
+  getent is not a synonym for dig. It walks /etc/nsswitch.conf, so it sees
+  /etc/hosts first and applies the search domains. When getent and dig disagree,
+  the disagreement itself is the answer.

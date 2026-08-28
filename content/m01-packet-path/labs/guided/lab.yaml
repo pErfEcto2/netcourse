@@ -1,0 +1,51 @@
+id: m01.lab.guided
+kind: guided
+title: Bring a host onto the network
+difficulty: 2
+timebox_s: 1200
+entry: h1
+tags: [iproute2, routing]
+seed_vars:
+  octet: octet
+prompt: |
+  Three nodes: h1, a router r1, and h2 behind it.
+
+      h1 --- eth0 [ r1 ] eth1 --- h2
+         10.{{octet}}.1.0/24   10.{{octet}}.2.0/24
+
+  r1 and h2 are configured. h1 has a cable and nothing else. Give h1 what it
+  needs to reach h2, one step at a time.
+
+  Step 1. Give h1 the address 10.{{octet}}.1.10/24 on eth0.
+  Step 2. Give h1 a default route through r1 at 10.{{octet}}.1.1.
+  Step 3. Confirm h1 reaches r1.
+  Step 4. Confirm h1 reaches h2, and check the TTL to prove it was forwarded.
+steps:
+  - {id: addr,    title: "h1 has 10.{{octet}}.1.10/24 on eth0"}
+  - {id: route,   title: "h1 has a default route via 10.{{octet}}.1.1"}
+  - {id: gw,      title: "h1 reaches r1"}
+  - {id: through, title: "h1 reaches h2 through the router"}
+hints:
+  - "Two commands add state to an interface: one for addresses, one for routes. Both start with `ip`."
+  - "`ip addr add <cidr> dev <iface>` and `ip route add default via <gateway>`. Check your work with `ip -br addr` and `ip route`."
+  - "ip addr add 10.{{octet}}.1.10/24 dev eth0 ; ip route add default via 10.{{octet}}.1.1"
+solution: |
+  Inside h1:
+
+    ip addr add 10.{{octet}}.1.10/24 dev eth0
+    ip link set eth0 up                       # already up in this lab
+    ip route add default via 10.{{octet}}.1.1
+
+  Verify:
+
+    ip -br addr
+    ip route get 10.{{octet}}.2.10
+    ping -c2 10.{{octet}}.2.10
+
+  The reply arrives with ttl=63, one less than the Linux default of 64, which
+  proves exactly one router forwarded it.
+explain: |
+  An address and a route are separate things. The address tells the kernel which
+  subnet is directly attached. The route tells it what to do with everything else.
+  A host with an address but no default route can talk to its own segment and
+  nothing beyond it, which is a very common real-world half-broken state.

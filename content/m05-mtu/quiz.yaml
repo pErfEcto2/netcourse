@@ -1,0 +1,366 @@
+- id: m05.q01
+  type: numeric
+  difficulty: 2
+  tags: [mtu, ping]
+  timebox_s: 120
+  given: |
+    $ ping -M do -s 1472 10.20.2.10
+    From 10.20.1.1 icmp_seq=1 Frag needed and DF set (mtu = 1400)
+  prompt: >-
+    The router says the next link carries 1400 bytes. What is the largest -s
+    value that still crosses with DF set?
+  answer:
+    kind: numeric
+    fields:
+      size: {value: "1372", tolerance: 0}
+  hints:
+    - "-s counts the payload you asked for. Two headers are added to it before the packet is measured against the MTU."
+    - "ping adds 8 bytes of ICMP header and 20 bytes of IPv4 header, so the packet on the wire is your -s value plus 28."
+    - "1400 - 8 - 20 = ____"
+  solution: |
+    1372.
+
+      ping -M do -s 1372 10.20.2.10     # crosses
+      ping -M do -s 1373 10.20.2.10     # fails
+
+    1372 + 8 (ICMP) + 20 (IPv4) = 1400, exactly the MTU of the small link.
+    Bisecting between a size that works and one that does not, then adding 28,
+    gives you the path MTU without asking anyone for access to anything.
+  explain: >-
+    Once the sender has cached the path MTU, the failure message changes from
+    "Frag needed" coming back from a router to "local error: message too long"
+    raised by your own kernel before the packet is ever sent.
+
+- id: m05.q02
+  type: fill
+  difficulty: 1
+  tags: [ping, df]
+  timebox_s: 60
+  prompt: >-
+    Give the ping option that sets the Don't Fragment bit, so a router that
+    cannot forward the packet has to report it rather than chop it up.
+  answer:
+    kind: exact
+    value: "-M do"
+    accept: ["-M do", "M do", "-M do -s", "-Mdo"]
+  hints:
+    - "You need the router to refuse the packet rather than silently splitting it, so you have to forbid fragmentation."
+    - "ping calls this its path MTU discovery strategy option, and the value you want is the strict one."
+    - "-M ___ , with the alternatives being want and dont."
+  solution: |
+    -M do
+
+      ping -M do -s 1472 10.20.2.10
+
+    The three settings are:
+      do    set DF, never fragment. This is the one you measure with.
+      want  fragment locally if needed
+      dont  never set DF
+
+    Without -M do the packet is fragmented and it arrives, so the test tells you
+    nothing about the path MTU.
+  explain: >-
+    TCP always behaves like -M do, because Linux sets DF on every TCP packet.
+    That is why the ping bisection predicts what TCP will do.
+
+- id: m05.q03
+  type: mcq
+  difficulty: 2
+  tags: [icmp, pmtud]
+  timebox_s: 90
+  prompt: >-
+    A router cannot forward a 1500-byte packet with DF set onto a 1400-byte
+    link. Which message does it send back, and what does that message carry?
+  choices:
+    a: "ICMP type 11, time exceeded, carrying the hop count"
+    b: "ICMP type 3 code 4, fragmentation needed, carrying the MTU of the link it could not use"
+    c: "ICMP type 5, redirect, carrying a better next hop"
+    d: "A TCP reset, because the packet was too big to forward"
+  answer: {kind: choice, value: b}
+  hints:
+    - "The message has to tell the sender two things: that the packet died, and how small the next one must be."
+    - "It is in the destination unreachable family, which is type 3, and one code inside that family means the packet was too big."
+    - "Type 3, code 4. Filter it in a capture with icmp.type==3 && icmp.code==4 and read the mtu field it carries."
+  solution: |
+    ICMP type 3 code 4, destination unreachable, fragmentation needed and DF set.
+    It carries the MTU of the link that could not take the packet.
+
+      tshark -r c.pcap -Y 'icmp.type==3 && icmp.code==4' -T fields -e ip.src -e icmp.mtu
+      10.20.1.1   1400
+
+    The sender caches that number against the destination:
+
+      ip route get 10.20.2.10
+      10.20.2.10 via 10.20.1.1 dev eth0 src 10.20.1.10
+          cache expires 597sec mtu 1400
+  explain: >-
+    Drop this one message and path MTU discovery becomes a silent hang. That is
+    why "block all ICMP" is the single most expensive firewall rule in use.
+
+- id: m05.q04
+  type: pcap
+  difficulty: 3
+  tags: [reading, pmtud, blackhole]
+  timebox_s: 150
+  given: |
+    file: content/m05-mtu/pcaps/pmtu-blackhole.pcap
+    curl on 10.20.1.10 fetching a 20 MB file from 10.20.2.10. Captured at the
+    client. The whole file contains no ICMP at all.
+
+    $ tshark -r pmtu-blackhole.pcap -T fields -e frame.number \
+        -e frame.time_relative -e ip.src -e ip.len -e tcp.len
+    1   0.0000  10.20.1.10    52     0
+    2   0.0008  10.20.2.10    52     0
+    3   0.0009  10.20.1.10    40     0
+    4   0.0011  10.20.1.10   123    83
+    5   0.0020  10.20.2.10   157   117
+    6   0.0021  10.20.1.10    40     0
+    7   0.0025  10.20.2.10  1500  1460
+    8   0.2025  10.20.2.10  1500  1460
+    9   0.6025  10.20.2.10  1500  1460
+    10  1.4025  10.20.2.10  1500  1460
+    11  3.0025  10.20.2.10  1500  1460
+    12  6.2025  10.20.2.10  1500  1460
+  prompt: >-
+    The handshake completed, the request crossed, the response header crossed,
+    and then the transfer stopped. Name the failure.
+  answer:
+    kind: regex
+    value: "(pmtu|path mtu|black.?hole)"
+  hints:
+    - "Look at what succeeded and what did not. Everything small got through. One size did not, and it is the same size every time."
+    - "Frames 7 to 12 are the same 1460 bytes resent with the gap doubling. Something on the path cannot carry a 1500-byte packet, and the message that would say so is missing from the file."
+    - "The sender never learns the smaller size because the ICMP never arrives. Name the mechanism that is being silently defeated, and the word for a path that swallows packets without a word."
+  solution: |
+    A path MTU discovery blackhole.
+
+    The evidence, in the order you read it:
+      small packets cross      frames 4 and 5, 123 and 157 bytes
+      one size never crosses   frame 7, ip.len 1500
+      identical retransmits    frames 8 to 12, same length, gap doubling
+      no ICMP in the file      the sender is never told what size to use
+
+    Real loss looks different: it takes packets of every size, and the
+    retransmissions are of different segments rather than one segment forever.
+
+    The fix from the client side is nothing, because the client is not the
+    sender of the stuck data. The fix is on the path: allow ICMP type 3 code 4,
+    or clamp the MSS on a router that sees the SYN.
+  explain: >-
+    This is the shape behind "the website loads but downloads hang", "ssh
+    connects then freezes", and "the VPN works until you copy a file". One
+    signature, many stories.
+
+- id: m05.q05
+  type: numeric
+  difficulty: 3
+  tags: [tunnel, mtu, mss]
+  timebox_s: 180
+  given: |
+    The two tunnel endpoints measure the underlay between them:
+
+    $ ping -M do -s 1422 198.51.100.7
+    64 bytes from 198.51.100.7: icmp_seq=1 ttl=63 time=8.4 ms
+    $ ping -M do -s 1423 198.51.100.7
+    From 203.0.113.9 icmp_seq=1 Frag needed and DF set (mtu = 1450)
+  prompt: >-
+    You are about to run GRE, which costs 24 bytes, over this path. Give the MTU
+    to set on the tunnel interface, and the largest MSS a TCP session inside the
+    tunnel can use.
+  answer:
+    kind: numeric
+    fields:
+      mtu: {value: "1426", tolerance: 0}
+      mss: {value: "1386", tolerance: 0}
+  hints:
+    - "Work outside in. The underlay carries a fixed number of bytes, the encapsulation eats some of them, and what is left is the tunnel's own MTU. Then the transport headers eat some more."
+    - "The measurement gives the underlay MTU directly. Subtract the GRE overhead for the tunnel MTU, then subtract an IPv4 header and a TCP header for the MSS."
+    - "1450 - 24 = ____ , then that number - 20 - 20 = ____"
+  solution: |
+    Tunnel MTU 1426, MSS 1386.
+
+      underlay MTU   1450   (the router told you, and the ping agrees: 1422 + 28)
+      GRE overhead     24   (20 outer IPv4 + 4 GRE)
+      tunnel MTU     1426
+      IPv4 + TCP       40
+      MSS            1386
+
+      ip link set gre1 mtu 1426
+
+    Do not leave it at the kernel's default. The tunnel device picks its MTU
+    from the local link when it is created, which here would give 1476 and put
+    you 50 bytes over the real path.
+  explain: >-
+    Every encapsulation has a number: GRE 24, VXLAN 50, WireGuard over IPv4 60,
+    IPsec ESP around 73. Measure the underlay, subtract, set it explicitly.
+
+- id: m05.q06
+  type: predict_output
+  difficulty: 2
+  tags: [ping, pmtud, cache]
+  timebox_s: 120
+  given: |
+    $ ip route get 10.20.2.10
+    10.20.2.10 via 10.20.1.1 dev eth0 src 10.20.1.10 uid 0
+        cache expires 583sec mtu 1400
+  prompt: >-
+    With that route cache in place, what does `ping -M do -s 1450 10.20.2.10`
+    print, and which machine produced the message?
+  answer:
+    kind: regex
+    value: "(message too long|local error|too long)"
+  hints:
+    - "The kernel already knows the path cannot take this packet. It does not need to try."
+    - "When the local stack refuses a packet before transmitting it, the error comes from the socket call, not from a router on the path."
+    - "ping: local error: ______ ______, mtu=1400 . Nothing leaves the interface."
+  solution: |
+    ping: local error: message too long, mtu=1400
+
+    Your own kernel produced it. The cached path MTU is 1400, the packet would
+    be 1478 bytes, so the send call fails locally and nothing is transmitted.
+
+    That is a different fact from "From 10.20.1.1 ... Frag needed and DF set",
+    which is a router on the path telling you. The first time you exceed the
+    MTU you get the router's message. Afterwards you get your own kernel's,
+    until the cache expires.
+  explain: >-
+    Knowing which machine produced an error saves you from debugging the wrong
+    box. Local error means your host. An address in front of the message means
+    that address is where the packet died.
+
+- id: m05.q07
+  type: fill
+  difficulty: 3
+  tags: [nftables, mss]
+  timebox_s: 150
+  prompt: >-
+    Complete the clamp so it always uses the MTU of the route the packet is
+    about to take, with no constant to maintain:
+    `nft add rule inet clamp forward tcp flags syn tcp option maxseg size set ______`
+  answer:
+    kind: exact
+    value: "rt mtu"
+    accept: ["rt mtu", "rt  mtu"]
+  hints:
+    - "The value must come from the routing decision rather than from a number you type, so the rule stays right when the link changes."
+    - "nftables exposes routing information to a rule through a two letter expression, and the property you want from it is the MTU."
+    - "__ mtu"
+  solution: |
+    rt mtu
+
+      nft add table inet clamp
+      nft add chain inet clamp forward '{ type filter hook forward priority mangle; policy accept; }'
+      nft add rule inet clamp forward tcp flags syn tcp option maxseg size set rt mtu
+
+    The rule matches only SYN packets, so it costs nothing for the rest of the
+    connection. If the constriction is beyond your router, rt mtu cannot see it
+    and you set the number by hand instead:
+
+      ... tcp option maxseg size set 1360
+  explain: >-
+    Clamping rewrites what each endpoint asks to receive, so it fixes both
+    directions of a TCP flow, and only TCP. UDP based protocols on the same path
+    are still broken and still need the MTU or the ICMP filter fixed.
+
+- id: m05.q08
+  type: mcq
+  difficulty: 3
+  tags: [design, mss]
+  timebox_s: 120
+  prompt: >-
+    Large transfers hang between your site and a customer. The small link and
+    the firewall dropping ICMP type 3 both belong to the customer's provider,
+    who will not change either. Your edge router forwards the traffic. What do
+    you do?
+  choices:
+    a: "Lower the MTU on every host at your site to 1400"
+    b: "Clamp the MSS on your edge router for that path, and leave the host MTUs alone"
+    c: "Disable path MTU discovery on your hosts"
+    d: "Ask the customer to disable the DF bit on their servers"
+  answer: {kind: choice, value: b}
+  hints:
+    - "You control exactly one device on this path. The fix has to live there and it must not degrade anything else you run."
+    - "The two endpoints negotiate their segment size in the SYN, and that SYN passes through your router, where you can rewrite it."
+    - "Clamp on the router. Consider what option a would cost every other flow at your site, including the ones that never touch this path."
+  solution: |
+    Clamp the MSS on the edge router for that path.
+
+      nft add rule inet clamp forward ip daddr <customer net> \
+        tcp flags syn tcp option maxseg size set 1360
+
+    Lowering the MTU site-wide would work for this path and tax every other
+    flow you run, including all the ones that have a healthy 1500 all the way.
+    Turning off path MTU discovery makes things worse, not better. Asking
+    someone else to stop setting DF is asking them to break their own TCP.
+  explain: >-
+    The rule of thumb: fix the MTU where you own the path, clamp the MSS where
+    you own only a router in the middle, and keep a note of which one you did,
+    because a clamp hides a fault that is still there.
+
+- id: m05.q09
+  type: order_steps
+  difficulty: 3
+  tags: [method, pmtud]
+  timebox_s: 150
+  prompt: >-
+    A user reports that the application works but every file download hangs.
+    Put the diagnosis in order.
+  steps:
+    a: "confirm the shape: small requests succeed, large transfers stall"
+    b: "bisect the path MTU with ping -M do -s"
+    c: "capture and check whether ICMP type 3 code 4 ever comes back"
+    d: "clamp the MSS on the router you control, then retest the transfer"
+  answer: {kind: order, value: ["a", "b", "c", "d"]}
+  hints:
+    - "Confirm the symptom before you measure anything, and measure before you decide whether the reporting mechanism is broken. The change comes last."
+    - "The shape tells you it is MTU. The bisection tells you the number. The capture tells you whether path MTU discovery is being answered or swallowed."
+    - "a first, d last. The middle two are: find the size, then find out why nobody was told about it."
+  solution: |
+    a b c d
+
+      1. ping -c2 10.20.2.10                       small, works
+         curl -o /dev/null http://10.20.2.10/big   hangs
+      2. ping -M do -s 1472 ... -s 1372            the path MTU is 1400
+      3. tcpdump -ni eth0 icmp                     nothing comes back
+      4. nft ... tcp flags syn tcp option maxseg size set rt mtu
+
+    Skipping step 3 is the common mistake. If the ICMP does arrive and the
+    sender still fails, you have a different fault and the clamp will not fix
+    it.
+  explain: >-
+    Steps 1 to 3 take about a minute once you have done it twice. The value of
+    the order is that each step narrows what step 4 can be.
+
+- id: m05.q10
+  type: fill
+  difficulty: 2
+  tags: [tshark, icmp]
+  timebox_s: 90
+  prompt: >-
+    Give the tshark display filter that shows only the ICMP messages that carry
+    a path MTU.
+  answer:
+    kind: exact
+    value: "icmp.type==3 && icmp.code==4"
+    accept:
+      - "icmp.type==3 && icmp.code==4"
+      - "icmp.type==3 and icmp.code==4"
+      - "icmp.code==4 && icmp.type==3"
+      - "icmp.type == 3 && icmp.code == 4"
+      - "-Y 'icmp.type==3 && icmp.code==4'"
+  hints:
+    - "You are looking for one specific member of the destination unreachable family, so two fields have to match at once."
+    - "The fields are icmp.type and icmp.code, and the values are the destination unreachable type and the fragmentation needed code."
+    - "icmp.type==_ && icmp.code==_ . Add -e icmp.mtu to print the size the router asked for."
+  solution: |
+    icmp.type==3 && icmp.code==4
+
+      tshark -r c.pcap -Y 'icmp.type==3 && icmp.code==4' \
+        -T fields -e ip.src -e icmp.mtu
+
+    An empty result during a stalled transfer is the finding. It means the
+    sender was never told, which is the blackhole. A result with an address in
+    it names the router that is the constriction, and the MTU it wants.
+  explain: >-
+    Capture this on the sender, not on the router. The question is not whether
+    the router sent it, it is whether the sender received it.

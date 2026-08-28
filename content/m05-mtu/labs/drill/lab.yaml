@@ -1,0 +1,85 @@
+id: m05.lab.drill
+kind: drill
+title: The blackhole you cannot fix at the source
+difficulty: 4
+timebox_s: 1200
+entry: h1
+tags: [pmtud, mss, nftables, troubleshooting]
+seed_vars:
+  octet: octet
+  mtu: "choice:1360|1400|1420|1440"
+  port: "port:8000-8999"
+prompt: |
+  Users on h1 say the reporting site "loads but never downloads".
+
+      h1 --- [ r1 ] === [ r2 ] --- h2
+             yours     provider    partner
+      10.{{octet}}.1.10        10.{{octet}}.2.x        10.{{octet}}.3.10:{{port}}
+
+  From h1:
+
+      curl -s -o /dev/null http://10.{{octet}}.3.10:{{port}}/small.bin    # instant
+      curl -s -o /dev/null http://10.{{octet}}.3.10:{{port}}/big.bin      # hangs
+
+  You administer r1 and nothing else. r2 belongs to a provider who will not
+  change its configuration or its link, and h2 belongs to a partner who will not
+  change their server. Both have already said no this week.
+
+  Make the large download work from h1, using only r1.
+
+  Rules of engagement, and the verifier enforces all of them:
+    - do not change r2 in any way, including its filtering policy
+    - do not change any interface MTU anywhere, on the hosts or the links
+    - h1 and h2 must both keep their 1500 byte interfaces
+
+  Work out what is happening before you change anything. The capture that proves
+  it takes about thirty seconds.
+hints:
+  - "Small transfers succeed and large ones stall, which points at one size boundary somewhere on the path. Something has to tell the sender about that boundary, and if the sender is never told, it will keep sending the same too-big packet for ever."
+  - "Bisect the path with ping -M do -s from h1 to find the size, then capture on r1 to see whether the message that should carry that size ever comes back. If it does not, the remaining lever is the segment size the two endpoints agree on in the handshake, which nftables can rewrite in the forward chain with tcp option maxseg."
+  - "The rule shape is: nft add rule inet <table> forward tcp flags syn tcp option maxseg size set rt mtu , in a chain with type filter hook forward priority mangle. Put it on r1 and then watch the SYN cross the narrow link with a smaller MSS in it."
+solution: |
+  First, the shape. From h1:
+
+    ping -M do -s 1472 -c1 10.{{octet}}.3.10     # Frag needed, mtu = {{mtu}}
+    ping -M do -s $(( {{mtu}} - 28 )) -c1 10.{{octet}}.3.10   # fine
+
+  So the path narrows to {{mtu}} at the provider link. Now find out why h2 does
+  not know that. Capture on r1's outside interface while the big download runs:
+
+    tcpdump -ni eth1 -nn 'icmp or tcp port {{port}}'
+
+  You see h2 sending {{mtu}}-plus-sized segments over and over, always the same
+  bytes, with the gap doubling, and no ICMP type 3 code 4 coming back the other
+  way. r2 has to generate that message and its policy drops it. h2 never learns,
+  so it never shrinks. That is a path MTU discovery blackhole.
+
+  You cannot fix r2 and you cannot fix h2. What you can do is stop the two of
+  them from ever agreeing on a segment size that will not fit, by rewriting the
+  MSS option in the handshake as it passes through r1:
+
+    nft add table inet clamp
+    nft add chain inet clamp forward '{ type filter hook forward priority mangle; policy accept; }'
+    nft add rule inet clamp forward tcp flags syn tcp option maxseg size set rt mtu
+
+  rt mtu resolves to the MTU of the route the packet is taking out of r1, which
+  is the narrow link, so the clamp is {{mtu}} minus 40 and it stays correct if
+  the link changes. Prove it on the wire:
+
+    tshark -r cap.pcap -Y 'tcp.flags.syn==1' -T fields -e ip.src -e tcp.options.mss_val
+
+  Then run the download again. It completes.
+explain: |
+  Two things are worth taking away.
+
+  The first is the signature. Small works, large hangs, ping is fine, nothing is
+  logged. Once you have seen it you will recognise it in under a minute, and it
+  turns up behind VPNs, tunnels, cloud interconnects and any path with a
+  firewall that treats all ICMP as hostile.
+
+  The second is the choice of fix. Allowing ICMP type 3 code 4 on r2 is the
+  correct repair and it was not available to you. Lowering the MTU on h1 and h2
+  would also work and would slow down every other flow those hosts have,
+  including all the ones with a clean 1500 byte path. Clamping the MSS on the
+  one router you control changes nothing for anybody else and stops the moment
+  the SYN is past. That is why it is the standard answer at an internet edge.
