@@ -83,6 +83,14 @@ class ModulesScreen(Screen):
         self.action_open()
 
     def action_open(self) -> None:
+        if self.rows:
+            table = self.query_one("#modules", DataTable)
+            index = max(0, min(table.cursor_row or 0, len(self.rows) - 1))
+            row = self.rows[index]
+            if not row.unlocked:
+                self.notify(f"{row.id.upper()} is locked. master the earlier modules first.",
+                            severity="warning")
+                return
         module = self._current()
         if module is not None:
             self.app.open_module(module)

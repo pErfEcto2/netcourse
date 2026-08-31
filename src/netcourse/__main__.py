@@ -172,6 +172,21 @@ def cmd_tui(args) -> int:
     return run_app(Path(args.content), Path(args.state))
 
 
+def cmd_gui(args) -> int:
+    if getattr(args, "no_tui", False):
+        return cmd_plain(args)
+    try:
+        from .ui.web.server import run_web
+    except ImportError as exc:
+        print(f"the GUI is not available: {exc}")
+        print("run `uv sync` to install it, or use the terminal app: nc tui")
+        return cmd_tui(args)
+    return run_web(Path(args.content), Path(args.state),
+                   host=getattr(args, "host", "127.0.0.1"),
+                   port=getattr(args, "port", 8642),
+                   open_browser=not getattr(args, "no_browser", False))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="nc", description="terminal networking course")
     parser.add_argument("--content", default=str(DEFAULT_CONTENT))
@@ -195,9 +210,18 @@ def main(argv: list[str] | None = None) -> int:
     lab.add_argument("--hints", action="store_true", help="print hints for failed checks")
     lab.set_defaults(func=cmd_lab)
 
+    gui = sub.add_parser("gui", help="the GUI in your browser (what bare `nc` runs)")
+    gui.add_argument("--host", default="127.0.0.1")
+    gui.add_argument("--port", type=int, default=8642)
+    gui.add_argument("--no-browser", action="store_true",
+                     help="serve only, do not open the browser")
+    gui.set_defaults(func=cmd_gui)
+
+    sub.add_parser("tui", help="the full-screen terminal app").set_defaults(func=cmd_tui)
+
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
-        args.func = cmd_tui
+        args.func = cmd_gui
     try:
         return args.func(args)
     except KeyboardInterrupt:

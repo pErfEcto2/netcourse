@@ -205,7 +205,11 @@ def test_arrow_keys_move_the_module_cursor(app):
 
 
 def test_enter_opens_the_module_the_cursor_is_on(app):
-    """Not the globally computed next step. What you point at is what you get."""
+    """What you point at is what you get - unless it is locked, then you stay.
+
+    In a fresh state only the first module is unlocked, so pointing two rows
+    down must refuse, and pointing back at the first must open exactly it.
+    """
     async def go():
         async with app.run_test() as pilot:
             await pilot.pause()
@@ -213,7 +217,14 @@ def test_enter_opens_the_module_the_cursor_is_on(app):
             table = app.screen.query_one("#modules", DataTable)
             await pilot.press("down"); await pilot.pause()
             await pilot.press("down"); await pilot.pause()
+            assert not app.screen.rows[table.cursor_row].unlocked
+            await pilot.press("enter"); await pilot.pause()
+            assert type(app.screen).__name__ == "TodayScreen", (
+                "Enter on a locked module must not open it")
+            await pilot.press("up"); await pilot.pause()
+            await pilot.press("up"); await pilot.pause()
             wanted = app.screen.rows[table.cursor_row].id
+            assert app.screen.rows[table.cursor_row].unlocked
             await pilot.press("enter"); await pilot.pause()
             assert type(app.screen).__name__ == "ModuleScreen"
             assert app.screen.module.id == wanted, (

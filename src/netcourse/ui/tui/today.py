@@ -159,7 +159,12 @@ class TodayScreen(Screen):
             return
         index = table.cursor_row or 0
         index = max(0, min(index, len(self.rows) - 1))
-        module = self.session.course.by_id(self.rows[index].id)
+        row = self.rows[index]
+        if not row.unlocked:
+            self.notify(f"{row.id.upper()} is locked. master the earlier modules first.",
+                        severity="warning")
+            return
+        module = self.session.course.by_id(row.id)
         if module is not None:
             self.app.open_module(module)
 

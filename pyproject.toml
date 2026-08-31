@@ -7,13 +7,21 @@ dependencies = [
     "textual>=8.0",
     "rich>=14.0",
     "pyyaml>=6.0.2",
+    "fastapi>=0.141.1",
+    "uvicorn>=0.52.4",
+    "markdown-it-py>=4.2.0",
+    "websockets>=17.1",
 ]
 
 [project.scripts]
 nc = "netcourse.__main__:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = [
+    "playwright>=1.62.0",
+    "pytest>=8",
+ "ruff>=0.6",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -24,6 +32,7 @@ packages = ["src/netcourse"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "src/netcourse/lab/lib.sh" = "netcourse/lab/lib.sh"
+"src/netcourse/ui/web/static" = "netcourse/ui/web/static"
 
 [tool.ruff]
 line-length = 100
@@ -32,3 +41,7 @@ target-version = "py313"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# B008: `data: dict = Body(...)` is the FastAPI signature idiom.
+"src/netcourse/ui/web/server.py" = ["B008"]

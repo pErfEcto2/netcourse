@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>netcourse</title>
+<link rel="stylesheet" href="/static/vendor/xterm.css">
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='%230e1420'/><rect x='2' y='6' width='4' height='4' fill='%2346c98d'/><rect x='10' y='6' width='4' height='4' fill='%23f2a83b'/></svg>">
+</head>
+<body>
+<header id="faceplate">
+  <a class="brand" href="#/" data-testid="brand">netcourse</a>
+  <div class="leds" title="environment status">
+    <span class="led-group" id="led-docker" data-testid="led-docker">
+      <i class="led off"></i><label>docker</label>
+    </span>
+    <span class="led-group" id="led-image" data-testid="led-image">
+      <i class="led off"></i><label>image</label>
+    </span>
+    <span class="led-group" id="led-labs" data-testid="led-labs">
+      <i class="led off"></i><label>labs</label>
+    </span>
+  </div>
+  <nav class="topnav">
+    <a href="#/stats" data-testid="nav-stats">stats</a>
+    <a href="#/doctor" data-testid="nav-doctor">doctor</a>
+  </nav>
+  <div class="clock" id="clock" data-testid="clock">0h00m of ~?h</div>
+</header>
+<div id="banner" data-testid="banner"></div>
+<main id="view"></main>
+<div id="toasts" data-testid="toasts"></div>
+<script src="/static/vendor/xterm.js"></script>
+<script src="/static/vendor/addon-fit.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
