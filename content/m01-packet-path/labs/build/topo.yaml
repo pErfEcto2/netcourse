@@ -1,0 +1,12 @@
+nodes:
+  h1: {}
+  r1:
+    sysctls: {net.ipv4.ip_forward: "0"}
+    # SYS_ADMIN plus a remount is what lets the learner run `sysctl -w` in the
+    # node. Without it /proc/sys is read-only and the lab is impossible by hand.
+    cap_add: [SYS_ADMIN]
+  h2: {}
+links:
+  - {a: h1, b: r1, b_ip: "10.{{octet}}.1.1/24"}
+  - {a: r1, b: h2, a_ip: "10.{{octet}}.2.1/24"}
+entry: h1

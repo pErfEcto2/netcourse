@@ -26,8 +26,12 @@
     server answers with its default virtual host. That default is usually the
     first server block defined on that address and port.
   explain: >-
-    -CAfile changes what you trust, not what the server sends. -showcerts changes
-    how much of the chain is printed. Neither changes the selection.
+    The server must pick a certificate before any HTTP arrives, so the only
+    name it can select on is the SNI value in the ClientHello, which
+    -servername sets. -CAfile changes what you trust and -showcerts changes how
+    much of the chain is printed; neither changes what the server selects.
+    -alpn negotiates the application protocol after the certificate is already
+    chosen.
 
 - id: m08.q02
   type: predict_output
@@ -64,9 +68,13 @@
       cat leaf.crt intermediate.crt > fullchain.crt
     Then point the server at fullchain.crt and reload it.
   explain: >-
-    A browser often survives this, because it caches intermediates it has seen on
-    other sites and can fetch them from the AIA URL. curl does neither, so curl is
-    the honest witness.
+    curl holds the root and was handed the leaf, but nothing joins them: the
+    intermediate is on neither the wire nor the disk, so the chain walk stops
+    at the first step and curl exits 60 with "unable to get local issuer
+    certificate". A browser often survives this, because it caches
+    intermediates it has seen on other sites and can fetch them from the AIA
+    URL. curl does neither, so curl is the honest witness, and the fix belongs
+    on the server: serve leaf plus intermediate.
 
 - id: m08.q03
   type: fill
@@ -95,8 +103,10 @@
     Leaf plus one intermediate is 2. A 1 with a public CA means the chain is
     incomplete.
   explain: >-
-    -brief is the opposite option. Use -brief to answer "did it work", and
-    -showcerts to answer "what exactly did the server send".
+    -showcerts prints every certificate that arrived in the handshake, leaf
+    first, which is how you count the chain from outside instead of guessing
+    from an error string. -brief is the opposite option: use -brief to answer
+    "did it work", and -showcerts to answer "what exactly did the server send".
 
 - id: m08.q04
   type: mcq
@@ -130,9 +140,13 @@
     Fix it by reissuing with the name in the extension:
       subjectAltName = DNS:shop.example.net, DNS:www.example.net
   explain: >-
-    OpenSSL falls back to the CN only when there is no SAN at all, which is why a
-    CN-only certificate can pass curl and still fail in every browser. Chrome
-    dropped CN in 2017 and Go dropped it in 1.15. Issue a SAN every time.
+    A SAN is present, so validation reads it and nothing else: shop.example.net
+    is compared against DNS:www.example.net and fails, and the matching CN is
+    dead weight (a). One SAN entry covers one name, not a zone (c), and
+    certificates routinely carry many names (d). OpenSSL falls back to the CN
+    only when there is no SAN at all, which is why a CN-only certificate can
+    pass curl and still fail in every browser; Chrome dropped CN in 2017 and Go
+    in 1.15.
 
 - id: m08.q05
   type: mcq
@@ -165,9 +179,14 @@
 
     Repair on the server by serving leaf plus intermediate.
   explain: >-
-    A browser is a bad witness for chain problems. Java and Go clients fail the
-    same way curl does, so this bug reaches production through service to service
-    traffic long after someone has declared the site fine.
+    "Unable to get local issuer certificate" is a chain fault: curl and the
+    browser share largely the same public roots (a), and a TLS version mismatch
+    produces a handshake failure, not this message (c). The server omits the
+    intermediate, and only the browser repairs the gap from its cache or the
+    AIA URL. A browser is therefore a bad witness for chain problems; Java and
+    Go clients fail the same way curl does, so this bug reaches production
+    through service to service traffic long after someone declared the site
+    fine.
 
 - id: m08.q06
   type: numeric
@@ -197,8 +216,12 @@
     already trust the root will not start trusting it because the server sent a
     copy.
   explain: >-
-    Leaf first, then each issuer in order. Some servers are strict about the order
-    and will refuse to load a chain that is shuffled.
+    The client holds the root and is handed the leaf, so the server must supply
+    the missing links: the leaf itself and the issuing CA, two certificates.
+    Sending the root as well is harmless but pointless, because a client that
+    does not already trust it will not start trusting a copy the server hands
+    over. Order matters: leaf first, then each issuer, and some servers refuse
+    to load a shuffled chain.
 
 - id: m08.q07
   type: order_steps
@@ -236,9 +259,13 @@
 
       cat leaf.crt root.crt > fullchain.crt   # or leaf plus issuing CA
   explain: >-
-    Extensions in a CSR are not copied into the certificate unless you ask for it,
-    so the extension file at signing time is what actually decides the SAN. Skip
-    it and you get a signed certificate that no modern client will accept by name.
+    The key and CSR must exist before anything can be signed, and the extension
+    file must exist before signing because the signer, not the requester,
+    decides what claims land in the certificate. Extensions in a CSR are not
+    copied unless you ask, so the -extfile at signing time is what actually
+    decides the SAN; skip it and you get a signed certificate no modern client
+    accepts by name. Deployment comes last because there is nothing to deploy
+    until the signature exists.
 
 - id: m08.q08
   type: mcq
@@ -277,9 +304,13 @@
     One endpoint failing on dates points at the certificate. Every endpoint
     failing on dates at once points at the clock.
   explain: >-
-    Return code 9 is "not yet valid" and 10 is "has expired". Do not treat either
-    as proof that the certificate is at fault. A container that inherits a broken
-    host clock produces both, and no amount of reissuing repairs it.
+    The last line rules out the clock (a): every other endpoint verifies from
+    the same machine, so the machine's idea of time is sound and the notBefore
+    in June is the odd one out. A missing intermediate or a bad algorithm (c,
+    d) produces different errors, not code 9. Return code 9 is "not yet valid"
+    and 10 is "has expired"; neither is proof the certificate is at fault on
+    its own, because a container that inherits a broken host clock produces
+    both, and no amount of reissuing repairs that.
 
 - id: m08.q09
   type: mcq
@@ -310,9 +341,13 @@
     On the server this is ssl_verify_client on, with ssl_client_certificate
     naming the CA the server will accept client certificates from.
   explain: >-
-    The two mTLS failures read differently. Nothing presented gives you this 400.
-    A certificate the server cannot chain to its client CA gives a different
-    rejection, and the server error log names the reason.
+    The handshake completed and HTTP came back, so the server certificate
+    verified and SNI matched: that rules out a and d. The 400 is the server
+    rejecting the request because ssl_verify_client demanded a client
+    certificate and none arrived. The two mTLS failures read differently:
+    nothing presented gives this 400, while a certificate the server cannot
+    chain to its client CA gives a different rejection, named in the server
+    error log.
 
 - id: m08.q10
   type: fill
@@ -343,9 +378,12 @@
       openssl s_client -connect host:443 -servername host </dev/null 2>&1 \
         | grep -A2 "Acceptable client certificate CA names"
   explain: >-
-    Point this at the wrong CA and a perfectly good client certificate is
-    rejected. That failure looks identical to a client that sent nothing until you
-    read the acceptable CA names the server advertises.
+    ssl_verify_client turns the check on; ssl_client_certificate names the CA
+    the check runs against, and every certificate that chains to that file is
+    admitted, so the file is the whole access policy. Point it at the wrong CA
+    and a perfectly good client certificate is rejected. That failure looks
+    identical to a client that sent nothing until you read the acceptable CA
+    names the server advertises.
 
 - id: m08.q11
   type: fill
@@ -378,9 +416,12 @@
     Verify by behaviour, not by hope:
       curl https://shop.lab.internal/     # no -k, no --cacert
   explain: >-
-    Trust the root, never the leaf. Trusting a leaf directly also silences the
-    error, and then every client has to be touched again the next time that one
-    service rotates its key.
+    Copying the file changes nothing by itself: clients read the single bundle
+    at /etc/ssl/certs/ca-certificates.crt, and update-ca-certificates is what
+    rebuilds it from that directory. The file must end in .crt and be PEM, or
+    the script skips it or quietly breaks the bundle. Trust the root, never the
+    leaf: trusting a leaf also silences the error, and then every client is
+    touched again the next time that one service rotates its key.
 
 - id: m08.q12
   type: numeric
@@ -412,6 +453,10 @@
     schedule: at this cadence a human process fails, so issue, deploy, reload and
     expiry alerting all have to be automated.
   explain: >-
-    The old 398 day certificate let people renew by calendar reminder. Under 47
-    days a missed renewal is an outage every seven weeks, so renewal automation
-    becomes a design requirement rather than an improvement.
+    365 / 47 is 7.77, and the leftover part of a period still needs a whole
+    certificate, so the count rounds up to 8. In practice you renew at about
+    two thirds of the lifetime to survive a failed attempt, which pushes the
+    real number higher. The old 398 day certificate let people renew by
+    calendar reminder; under 47 days a missed renewal is an outage every seven
+    weeks, so renewal automation becomes a design requirement rather than an
+    improvement.

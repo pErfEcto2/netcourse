@@ -36,6 +36,12 @@ output, postrouting. `priority` orders base chains that share a hook, lowest
 first. The word `filter` is the name for priority 0, `dstnat` for -100 and
 `srcnat` for 100, so the NAT chains land on the correct side of the filtering.
 
+A chain without that hook line is a regular chain. The kernel never consults it
+on its own; it runs only when a rule jumps to it. Naming a chain `input` does
+nothing by itself, and a policy on a regular chain is rejected outright. So when
+a whole chain of rules is being ignored, read its first line before reading its
+rules: no `type ... hook ...`, no traffic.
+
 Two base chains on the same hook both get to see the packet. If the one that runs
 first has `policy drop` and does not accept, the second one never runs. That is
 how a leftover chain at priority -150 kills a perfect ruleset at priority 0, and
@@ -56,6 +62,19 @@ marked `established`, and a related flow such as an ICMP error for that
 connection comes back `related`. Accept those at the top of the chain and every
 rule below it only has to answer one question: which **new** connections do you
 permit.
+
+Be precise about what `established` means, because the word misleads. It is a
+conntrack label, not the TCP ESTABLISHED state. Conntrack keys each flow by its
+five-tuple: protocol, both addresses, both ports. A flow is `established` as
+soon as conntrack has seen a packet in each direction, handshake or no
+handshake, which is why the same rule covers UDP and ICMP echo. You can read
+the table conntrack keeps:
+
+    $ conntrack -L
+    tcp  6 431995 ESTABLISHED src=10.20.1.1 dst=10.20.1.10 sport=51914 dport=7777 [ASSURED]
+
+One entry per flow, with a timeout counting down; the reply to anything listed
+here matches your ct state rule.
 
 Leave that rule out and the ruleset looks correct and behaves like a black hole.
 Your outbound connections send a SYN and the SYN-ACK is dropped on the way back.
@@ -97,6 +116,13 @@ it does, and there is no window where the policy is half applied. Put
 `flush ruleset` at the top of the file so a reload is a replacement rather than
 an append.
 
+That flush line looks alarming, as if the box stands open between the flush and
+the rules below it. It does not. The flush rides in the same transaction as
+everything after it, and the kernel swaps the old ruleset for the new one in a
+single step. Every packet is evaluated against either the complete old policy or
+the complete new one, never against an empty middle. The lockout risk lives
+elsewhere: in typing `nft add` commands one at a time against a live chain.
+
 To read back what is loaded:
 
     nft list ruleset -a     # with handles, which you need in order to delete
@@ -122,8 +148,14 @@ When counters are not enough, trace the packet through every chain:
     nft add rule inet fw prerouting ip saddr 10.20.1.10 meta nftrace set 1
     nft monitor trace
 
-You get a line per rule the packet touched, in order, with the verdict. Turn it
-off afterwards, because tracing is expensive.
+You get a line per rule the packet touched, in order, with the verdict:
+
+    trace id 9c1a4e inet fw forward rule ct state established,related accept (verdict accept)
+    trace id 9c1a4e inet fw forward verdict accept
+
+The trace id ties the lines of one packet together, so you can follow it even
+when several flows are being traced at once. Turn it off afterwards, because
+tracing is expensive.
 
 `log prefix "drop-fwd "` on a rule sends matches to the kernel log, which is the
 right tool when you need a record rather than a live watch.

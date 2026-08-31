@@ -1,0 +1,48 @@
+id: m01.lab.build
+kind: build
+title: Make the router route
+difficulty: 3
+timebox_s: 1800
+entry: h1
+tags: [iproute2, routing, sysctl]
+seed_vars:
+  octet: octet
+prompt: |
+  Same shape, nothing given. r1 has addresses on both sides and that is all.
+  Two segments and one box in the middle is the smallest network where routing
+  does anything, and it is the same shape as a VPN gateway or a container host,
+  just with fewer interfaces.
+
+      h1 --- eth0 [ r1 ] eth1 --- h2
+         10.{{octet}}.1.0/24   10.{{octet}}.2.0/24
+
+  Requirements:
+    1. h1 is 10.{{octet}}.1.10/24 and can reach everything through r1.
+    2. h2 is 10.{{octet}}.2.10/24 and can reach everything through r1.
+    3. h1 and h2 can ping each other.
+    4. r1 forwards. It must route, not bridge.
+
+  No step list this time. Switch nodes with `n`.
+hints:
+  - "Two hosts need the same two things each. The router needs one thing, and it is not an address."
+  - "Hosts need an address and a default route. The router needs a kernel switch turned on: look under `sysctl net.ipv4`."
+  - "On each host: ip addr add ... dev eth0 ; ip route add default via <r1 side>. On r1: sysctl -w net.ipv4.ip_forward=1"
+solution: |
+  On h1:
+    ip addr add 10.{{octet}}.1.10/24 dev eth0
+    ip route add default via 10.{{octet}}.1.1
+
+  On h2:
+    ip addr add 10.{{octet}}.2.10/24 dev eth0
+    ip route add default via 10.{{octet}}.2.1
+
+  On r1:
+    sysctl -w net.ipv4.ip_forward=1
+
+  Verify from h1:
+    ping -c2 10.{{octet}}.2.10        # ttl=63 means it was forwarded
+    ip route get 10.{{octet}}.2.10
+explain: |
+  Forwarding defaults to off and drops silently. No counter moves, no log line
+  appears. A router with perfect addressing and perfect routes that still does
+  not pass traffic is nearly always this one sysctl.

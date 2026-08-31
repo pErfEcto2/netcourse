@@ -11,6 +11,10 @@ seed_vars:
 prompt: |
   This network worked yesterday. It does not work now.
 
+  This is the on-call shape: a path that used to carry traffic, a change nobody
+  admits to, and a timeout as the only evidence. The method you use here is the
+  method you will use on real outages, so practice the method, not just the fix.
+
       h1 --- eth0 [ r1 ] eth1 --- h2
          10.{{octet}}.1.0/24   10.{{octet}}.2.0/24
 

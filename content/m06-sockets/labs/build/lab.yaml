@@ -1,0 +1,81 @@
+id: m06.lab.build
+kind: build
+title: Size the accept queue for the burst
+difficulty: 4
+timebox_s: 1800
+entry: srv
+tags: [backlog, somaxconn, nstat]
+seed_vars:
+  octet: octet
+  port: "port:9000-9099"
+  load: "int:24-40"
+prompt: |
+  Two nodes on one cable.
+
+      cli 10.{{octet}}.7.10 ----- 10.{{octet}}.7.20 srv
+
+  srv already runs the service, /lab/qsrv.py, on port {{port}}. It binds, calls
+  listen(), and then pauses before it starts accepting, the way a real service
+  pauses while it warms up. It reads its listen backlog from the first line of
+  /lab/backlog.conf.
+  The pause is not artificial: a JVM loading classes or a service waiting on
+  its database behaves exactly like this, and the accept queue is what absorbs
+  the burst while it does.
+
+  Every morning {{load}} clients connect at the same instant, during that pause.
+  Today they are being dropped and nobody has an error log to show for it.
+
+  Make srv absorb a burst of {{load}} simultaneous connections with zero accept
+  queue drops. Reproduce the burst yourself with:
+
+      python3 /lab/burst.py 10.{{octet}}.7.20 {{port}} {{load}}
+
+  It prints how many connections completed. Compare that with
+  TcpExtListenOverflows on srv before and after.
+
+  Rules:
+    - Both the kernel ceiling and the application's own backlog must end up at
+      least {{load}}. Neither may end up above 4096. A queue sized at a million
+      is not a fix, it is a shrug.
+    - The service must still be reachable on port {{port}} when you are done.
+
+  Two container facts you will need. /proc/sys is mounted read-only, so run
+  `mount -o remount,rw /proc/sys` on srv before `sysctl -w`. And the accept queue
+  size is fixed at the moment listen() is called, so a running process will not
+  notice anything you change.
+hints:
+  - "Two separate limits decide how many finished connections may wait for the application. Both are in play here, and the smaller one wins."
+  - "The kernel ceiling is the sysctl net.core.somaxconn. The application's own number is the backlog it passes to listen(), which this service reads from /lab/backlog.conf. `ss -lnt` shows you the result in Send-Q."
+  - "Raise net.core.somaxconn on srv, put a matching number in /lab/backlog.conf, then restart /lab/qsrv.py so it calls listen() again. Confirm Send-Q on the LISTEN socket, not the file you edited."
+solution: |
+  On srv:
+
+    mount -o remount,rw /proc/sys
+    sysctl -w net.core.somaxconn={{load}}
+    echo {{load}} > /lab/backlog.conf
+
+    kill $(cat /lab/qsrv.pid)
+    nohup python3 /lab/qsrv.py {{port}} >/dev/null 2>&1 & echo $! > /lab/qsrv.pid
+
+    ss -lnt 'sport = :{{port}}'        # Send-Q must now read {{load}} or more
+
+  From cli:
+
+    python3 /lab/burst.py 10.{{octet}}.7.20 {{port}} {{load}}
+
+  On srv again:
+
+    nstat -az | grep -E 'Listen(Overflows|Drops)'
+
+  Both counters must be unchanged across the burst, and burst.py must report
+  {{load}} completed connections.
+explain: |
+  Send-Q on a LISTEN socket is min(listen backlog, net.core.somaxconn), computed
+  once, when listen() runs. That is three separate ways to waste an afternoon:
+  raise the sysctl and change nothing because the app asked for 5; raise the app
+  backlog and change nothing because the sysctl clamps it; get both right and
+  change nothing because the process was never restarted.
+
+  The drop itself is invisible. No log, no RST, no ICMP. The client sees a connect
+  that stalls and then succeeds on retry, and reports it as "sometimes slow".
+  TcpExtListenOverflows is the only witness.

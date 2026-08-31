@@ -1,0 +1,8 @@
+nodes:
+  cli: {}
+  srv:
+    sysctls: {net.core.somaxconn: "8"}
+    cap_add: [SYS_ADMIN]
+links:
+  - {a: cli, b: srv, a_ip: "10.{{octet}}.7.10/24", b_ip: "10.{{octet}}.7.20/24"}
+entry: srv

@@ -29,6 +29,13 @@ A capture filter runs in the kernel and decides what is written. A display filte
 runs later and decides what you look at. Mixing them up costs you the packet you
 needed, because a capture filter cannot be undone.
 
+They are also two different languages, not one syntax used twice. Capture
+filters are BPF: `host`, `net`, `port`, `tcp[13]`. Display filters are
+Wireshark's field names: `tcp.port==443`, `tcp.analysis.retransmission`.
+tcpdump rejects the wrong language with a syntax error. tshark takes both, a
+capture filter after `-f` and a display filter after `-Y`, and will not stop
+you from handing it the wrong one.
+
 Four primitives cover most work, and they combine with and, or, not:
 
     tcpdump -ni eth0 'host 10.20.1.10 and port 443'
@@ -46,6 +53,21 @@ For a fault that shows up once a day, use a ring buffer so the disk survives:
 
 `-C 100` closes the file every 100 MB, `-W 20` keeps 20 of them and then recycles.
 Twenty files, 2 GB, forever, and the newest file always holds the recent past.
+
+When tcpdump exits it prints three counters, and the third is the verdict on
+your own capture:
+
+    104 packets captured
+    112 packets received by filter
+    8 packets dropped by kernel
+
+`dropped by kernel` counts packets that matched the filter and were thrown away
+because the capture buffer overflowed before tcpdump drained it. A file taken
+with that number above zero cannot prove loss: the missing segment may have
+died in your buffer, not on the network. Raise the buffer with `-B` or tighten
+the filter, and capture again. The mirror trap is a capture that shows nothing
+at all. That proves the filter matched nothing, not that no traffic arrived, so
+drop the filter, confirm packets appear, then put it back one clause at a time.
 
 ## The capture lies when offloads are on
 
@@ -81,6 +103,12 @@ ranks the conversations by bytes, which is how you find the flow that matters in
 a file with four thousand of them. `-z follow,tcp,ascii,0` reassembles stream 0
 and prints what the two sides actually said.
 
+The `tcp.analysis` verdicts are inferences, not fields on the wire. The
+dissector tracks sequence numbers across the whole file and labels what it
+concludes: this segment repeats bytes it already saw, this ACK is the third
+duplicate. A capture that starts mid-flow gives it no baseline, so it guesses
+and mislabels. Start the capture before you reproduce the fault, every time.
+
 ## The six patterns
 
 Handshake and MSS. SYN, SYN-ACK, ACK, with each side announcing the largest
@@ -89,12 +117,15 @@ to send. If it is far below 1460 on an ethernet path, something clamped it.
 
 Retransmission. The same sequence number sent twice. tshark marks it
 `tcp.analysis.retransmission`. On the sender side it means the data or its ACK was
-lost. Where you captured tells you which.
+lost. Where you captured tells you which: a receiver-side capture separates the
+two, because either the original never arrived, so the data died on the way out,
+or it arrived and was resent anyway, so the ACK died on the way back.
 
 Duplicate ACK. The receiver re-acknowledges the same byte, which says "a segment
 is missing and later ones arrived". Three of them trigger a fast retransmit, which
-is fast recovery. A retransmission with no duplicate ACKs before it waited for a
-timer instead, and that costs hundreds of milliseconds.
+is fast recovery. The threshold is three, not one, because one or two duplicates
+also happen under mild reordering. A retransmission with no duplicate ACKs
+before it waited for a timer instead, and that costs hundreds of milliseconds.
 
 Zero window. The receiver advertises `win=0`. The network is fine and the sender
 is fine. The receiving application stopped reading its socket. Nothing you do to

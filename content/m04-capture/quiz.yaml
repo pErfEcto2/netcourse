@@ -30,6 +30,10 @@
   explain: >-
     Choose the capture point by asking which transforms sit between it and the
     fact you want to establish. NAT and filtering are both transforms.
+    Masquerade rewrites the source in postrouting, so the outside interface
+    only ever shows the router's address and proves nothing about the client.
+    tcpdump records what the packet looks like at its tap point, which is why
+    placement changes the evidence and not just the vantage.
 
 - id: m04.q02
   type: fill
@@ -65,6 +69,9 @@
   explain: >-
     Comparing to != 0 matters. tcp[tcpflags] == tcp-syn matches only a bare SYN,
     so it silently misses every SYN-ACK, and that is the packet you usually want.
+    The mask keeps the SYN and RST bits and the comparison asks whether either
+    one is set, whatever else is set beside them. tcp[13] & 6 != 0 is the same
+    filter written against the raw flag byte.
 
 - id: m04.q03
   type: predict_output
@@ -100,8 +107,10 @@
 
     Capture again. Every frame should now be 1514 bytes or less.
   explain: >-
-    GRO does the same thing on the receive side, merging arrivals before tcpdump
-    sees them. Leave offloads off only while you capture, because they are worth
+    tcpdump taps the stack before the driver cuts the buffer into MTU-sized
+    frames, so it records a 16 KB segment that no wire ever carried. GRO does
+    the same thing on the receive side, merging arrivals before tcpdump sees
+    them. Leave offloads off only while you capture, because they are worth
     real throughput.
 
 - id: m04.q04
@@ -153,7 +162,11 @@
     its socket. Take this one to whoever owns that application.
   explain: >-
     Zero window is the one pattern that lets you clear the network completely in
-    a single screen. The receiver is stating the fault in its own header.
+    a single screen. The receiver is stating the fault in its own header. No
+    retransmissions and sub-millisecond ACKs rule out loss, and the one-byte
+    frames with a doubling gap are the sender's window probes, not data. The
+    fix belongs to whoever owns the application that stopped reading its
+    socket.
 
 - id: m04.q05
   type: pcap
@@ -198,8 +211,11 @@
     The other half of the proof is the server's own capture: the request never
     arrived there. Client fine, server fine, network guilty.
   explain: >-
-    A source address in a reset is a claim, not evidence. TTL, IP ID sequence and
-    the absence of the flow in the far capture are what turn it into a fact.
+    A source address in a reset is a claim, not evidence. The genuine SYN-ACK
+    lost one TTL crossing the router; a reset claiming the same source with
+    ttl=64 crossed nothing, so it was born on this segment or on the router
+    itself. TTL, IP ID sequence and the absence of the flow in the far capture
+    are what turn the claim into a fact.
 
 - id: m04.q06
   type: numeric
@@ -232,9 +248,11 @@
     the option on the way past. Both are worth knowing, and the next module is
     about which.
   explain: >-
-    The MSS a host puts in its SYN is what it is willing to receive. The other
-    side obeys it, so a clamped value in one direction limits the opposite
-    direction of data.
+    MSS counts TCP payload only, so the MTU is the MSS plus 20 bytes of IPv4
+    header and 20 of TCP header. The common error is adding only one header
+    back, or assuming the MSS already includes them. The MSS a host puts in its
+    SYN is what it is willing to receive; the other side obeys it, so a clamped
+    value in one direction limits the opposite direction of data.
 
 - id: m04.q07
   type: order_steps
@@ -265,8 +283,11 @@
     Getting b after c gives you a file where the early packets are merged
     buffers and the late ones are real frames, which is worse than either.
   explain: >-
-    A capture you have to repeat is a capture that cost you a day. The order is
-    the whole trick, and it is the same order every time.
+    Offloads change what the stack hands to the tap, so they must be set before
+    tcpdump attaches; flipping them mid-capture gives a file that is half
+    merged buffers and half real frames. The capture must be running before the
+    fault, because the dissector needs the start of the flow to label anything.
+    A capture you have to repeat is a capture that cost you a day.
 
 - id: m04.q08
   type: mcq
@@ -296,9 +317,11 @@
     running unattended. When the fault fires, stop the capture immediately: the
     ring keeps only the recent past, and it is still overwriting.
   explain: >-
-    A long hunt fails in one of two ways: the disk fills, or the ring wrapped
-    past the event before anyone noticed. Sizing -C and -W is how you trade
-    between them.
+    -C is a file size in millions of bytes and -W is a file count, so together
+    they bound the capture at about 2 GB whatever happens; neither flag counts
+    packets or minutes. A long hunt fails in one of two ways: the disk fills,
+    or the ring wrapped past the event before anyone noticed. Sizing -C and -W
+    is how you trade between them.
 
 - id: m04.q09
   type: fill
@@ -335,7 +358,9 @@
   explain: >-
     Reassembly answers questions a packet list cannot: whether the request was
     truncated, what status line came back, and whether the payload was TLS or
-    plaintext.
+    plaintext. The trailing 0 is the stream index, counted from the first
+    conversation in the file, so run -z conv,tcp first when the file holds more
+    than one.
 
 - id: m04.q10
   type: predict_output

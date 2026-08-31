@@ -1,0 +1,84 @@
+id: m09.lab.build
+kind: build
+title: Two VLANs, two access hosts, one trunk
+difficulty: 4
+timebox_s: 2400
+entry: sw
+tags: [vlan, bridge, 8021q, trunk]
+seed_vars:
+  octet: octet
+  vlan_a: "int:10-99"
+  vlan_b: "int:100-199"
+prompt: |
+  Spec only this time. sw is an empty box and h3 has a bare eth0. The layout is
+  the standard shape of a virtualisation uplink: sw plays the top-of-rack switch
+  and h3 plays a hypervisor taking two networks over one NIC, which is how most
+  servers meet VLANs in production.
+
+      h1  eth0 --- eth0 [ sw ] eth2 --- eth0  h3
+      h2  eth0 --- eth1
+
+  Requirements:
+    1. VLAN {{vlan_a}} carries 10.{{octet}}.{{vlan_a}}.0/24. h1 is already
+       10.{{octet}}.{{vlan_a}}.11 and must stay a plain untagged host.
+    2. VLAN {{vlan_b}} carries 10.{{octet}}.{{vlan_b}}.0/24. h2 is already
+       10.{{octet}}.{{vlan_b}}.12 and must also stay untagged.
+    3. sw is the switch. eth0 is an access port for h1, eth1 an access port for
+       h2, eth2 is a trunk carrying both VLANs tagged. No port may be left in
+       VLAN 1.
+    4. h3 is the host end of that trunk over its single cable. Give it
+       10.{{octet}}.{{vlan_a}}.13/24 in VLAN {{vlan_a}} and
+       10.{{octet}}.{{vlan_b}}.13/24 in VLAN {{vlan_b}}.
+    5. h1 reaches h3 in VLAN {{vlan_a}}. h2 reaches h3 in VLAN {{vlan_b}}.
+    6. h1 must NOT reach h2. They are in different VLANs, and both already have
+       an on-link route to the other subnet, so nothing but your VLAN
+       configuration is stopping them.
+
+  The verifier also captures on both sides of the switch. The trunk must carry
+  tagged frames and the access ports must not.
+hints:
+  - "Two different jobs, one on each end of the trunk cable. One box has to separate broadcast domains between ports. The other has to hold an address in two of those domains over one wire, without being a switch at all."
+  - "The switch side is `ip link ... type bridge` plus `bridge vlan add`, read back with `bridge vlan show`. The host side is `ip link add link ... type vlan`, read back with `ip -d link show`, which prints the real id rather than the name you chose."
+  - "On sw: vlan_filtering 1, then per port `bridge vlan del dev X vid 1` and `bridge vlan add dev X vid <id> pvid untagged` for access, `bridge vlan add dev eth2 vid <id>` for the trunk. On h3: one `type vlan id <id>` device per VLAN, each with its own address."
+solution: |
+  On sw, build the switch:
+
+    ip link add br0 type bridge vlan_filtering 1
+    ip link set br0 up
+    for i in eth0 eth1 eth2; do ip link set $i master br0; ip link set $i up; done
+
+    bridge vlan del dev eth0 vid 1
+    bridge vlan add dev eth0 vid {{vlan_a}} pvid untagged
+    bridge vlan del dev eth1 vid 1
+    bridge vlan add dev eth1 vid {{vlan_b}} pvid untagged
+
+    bridge vlan add dev eth2 vid {{vlan_a}}
+    bridge vlan add dev eth2 vid {{vlan_b}}
+    bridge vlan show
+
+  On h3, build the host end of the trunk:
+
+    ip link add link eth0 name eth0.{{vlan_a}} type vlan id {{vlan_a}}
+    ip addr add 10.{{octet}}.{{vlan_a}}.13/24 dev eth0.{{vlan_a}}
+    ip link set eth0.{{vlan_a}} up
+
+    ip link add link eth0 name eth0.{{vlan_b}} type vlan id {{vlan_b}}
+    ip addr add 10.{{octet}}.{{vlan_b}}.13/24 dev eth0.{{vlan_b}}
+    ip link set eth0.{{vlan_b}} up
+
+  Prove all three requirements, not only the two that are meant to work:
+
+    h1: ping -c2 10.{{octet}}.{{vlan_a}}.13      works
+    h2: ping -c2 10.{{octet}}.{{vlan_b}}.13      works
+    h1: ping -c2 10.{{octet}}.{{vlan_b}}.12      times out, and must
+
+  And read the wire from h3:
+
+    tcpdump -nne -i eth0 vlan
+    16:04:11.283 ... ethertype 802.1Q (0x8100), length 102: vlan {{vlan_a}}, p 0, ...
+explain: |
+  The name eth0.{{vlan_a}} is a convention, nothing more. The id that matters is
+  the one in `type vlan id`, and `ip -d link show` is the only place you see it.
+  A subinterface named for one VLAN and built with another id is a fault that
+  survives every readback except that one, which is why the verifier reads the id
+  and not the name.

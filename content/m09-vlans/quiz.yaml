@@ -24,9 +24,12 @@
     The real EtherType (0x0800 for IPv4, 0x0806 for ARP) is pushed four bytes to
     the right. QinQ (802.1ad) uses 0x88a8 for the outer tag.
   explain: >-
-    This position is why the tag is a layer 2 thing that costs four bytes of frame,
-    and why a device that does not understand 0x8100 sees a malformed frame rather
-    than an IP packet.
+    The tag sits straight after the source MAC, and TPID 0x8100 occupies exactly
+    the position where the EtherType would be, which is how a receiver detects it.
+    0x0800 is the EtherType of IPv4 itself, not a tag marker, and nothing precedes
+    the destination MAC in an Ethernet frame. The end of the frame is too late,
+    because a switch must classify the frame before forwarding it. A device that
+    does not understand 0x8100 sees a malformed frame rather than an IP packet.
 
 - id: m09.q02
   type: numeric
@@ -53,8 +56,11 @@
     reserved, which leaves 1 to 4094. VLAN 1 is usable but you should not use it,
     because it is the default on nearly every switch.
   explain: >-
-    4094 sounds like plenty until you build a multi-tenant network. That ceiling is
-    the reason VXLAN exists, with its 24-bit VNI.
+    The tag's second two bytes lose 3 bits to PCP and 1 to DEI, leaving 12 for the
+    VID. 2^12 is 4096 values, minus VID 0 (priority tag, no VLAN) and 4095
+    (reserved), which leaves 4094. That sounds like plenty until you build a
+    multi-tenant network, and the ceiling is the reason VXLAN exists with its
+    24-bit VNI.
 
 - id: m09.q03
   type: mcq
@@ -84,8 +90,12 @@
       bridge vlan add dev eth0 vid 30 pvid untagged
     where `pvid` is the ingress half and `untagged` is the egress half.
   explain: >-
-    Because the server is unaware, an access port with the wrong PVID moves a host
-    into the wrong VLAN with nothing to see on the host at all.
+    PVID on ingress and stripping on egress are the two halves of an access port,
+    and together they keep the host on plain untagged Ethernet. Tagged frames at a
+    host NIC are trunk behaviour, so the answers that deliver tags describe the
+    wrong port type, and no switch encodes a VLAN in the source MAC. The flip side
+    of the host's ignorance: an access port with the wrong PVID moves the host into
+    the wrong VLAN with nothing to see on the host at all.
 
 - id: m09.q04
   type: fill
@@ -119,8 +129,12 @@
     With it at 0 the bridge is a plain dumb switch: it records what you put in the
     VLAN table and forwards every frame to every port regardless.
   explain: >-
-    This is the classic false pass. The configuration reads correctly, `bridge vlan
-    show` looks right, and there is no separation whatsoever.
+    Without vlan_filtering 1 the bridge records your `bridge vlan add` lines and
+    then ignores them, forwarding every frame to every port. This is the classic
+    false pass: the configuration reads correctly, `bridge vlan show` looks right,
+    and there is no separation whatsoever. The option lives on the bridge device
+    itself, not on the ports, and it defaults to 0 for compatibility with plain
+    bridges.
 
 - id: m09.q05
   type: predict_output
@@ -156,8 +170,11 @@
 
     The tag was always on the wire. Without -e tcpdump never showed it.
   explain: >-
-    People conclude a trunk is not tagging because they captured without -e. Pair
-    -e with the `vlan` filter primitive when you want tagged frames only.
+    The tag lives in the link layer header, and -e is the flag that prints that
+    header; without it tcpdump summarises from the IP layer up and the tag never
+    appears. People conclude a trunk is not tagging because they captured without
+    -e. Pair it with the `vlan` filter primitive when you want tagged frames only,
+    and an empty result then really does mean no tags.
 
 - id: m09.q06
   type: pcap
@@ -198,7 +215,9 @@
   explain: >-
     This is the shape of a VLAN hopping attempt. A switch pops the outer tag, and if
     that outer id matches the trunk's native VLAN, the frame travels on with the
-    inner tag intact and lands in a VLAN the sender was never allowed to reach.
+    inner tag intact and lands in a VLAN the sender was never allowed to reach. One
+    double tagged frame in a capture of otherwise normal traffic is the wire-level
+    fingerprint to hunt for, and tshark prints the tags in wire order, outer first.
 
 - id: m09.q07
   type: pcap
@@ -236,8 +255,10 @@
     this trunk are 10 and 20. The capture also holds untagged frames, which belong
     to the native VLAN and carry no id at all.
   explain: >-
-    Untagged frames on a trunk are not a bug on their own. They are the native VLAN.
-    They become a bug when the two ends of the trunk disagree about which id that is.
+    `sort -u` collapses the per-frame ids into the set of VLANs the trunk actually
+    carries, which is the fastest audit of what a shared link transports. Untagged
+    frames on a trunk are not a bug on their own. They are the native VLAN. They
+    become a bug when the two ends of the trunk disagree about which id that is.
 
 - id: m09.q08
   type: order_steps
@@ -267,8 +288,12 @@
 
     The reverse path runs the same list backwards.
   explain: >-
-    Each of the four steps is a place a fault can live: a wrong PVID at c, a VLAN
-    missing from the trunk at a, and a subinterface with the wrong id at d.
+    Classification has to precede tagging, because the switch cannot write a tag
+    before it decides which VLAN the frame belongs to; that is why c comes before
+    a. Each of the four steps is a place a fault can live: a wrong PVID at c, a
+    VLAN missing from the trunk at a, and a subinterface with the wrong id at d.
+    The reverse path runs the same steps backwards, so a one-way failure still
+    implicates any of them.
 
 - id: m09.q09
   type: mcq
@@ -304,8 +329,12 @@
     The attack is one way. Replies come back in the victim VLAN and never reach the
     attacker, which is still enough for spoofed writes and for reflection.
   explain: >-
-    On Linux the same rule reads as: never leave a bridge port in VLAN 1 by accident.
-    That is what `bridge vlan del dev eth0 vid 1` is for.
+    The attack needs the first switch to strip nothing, which only happens when the
+    attacker's PVID equals the trunk's native VLAN, so breaking that match kills
+    it. Disabling trunking throws VLANs away entirely, the tag order is fixed by
+    the standard, and no router is involved because the frame never leaves layer 2.
+    On Linux the same rule reads as: never leave a bridge port in VLAN 1 by
+    accident. That is what `bridge vlan del dev eth0 vid 1` is for.
 
 - id: m09.q10
   type: numeric
@@ -337,9 +366,11 @@
     are 1518, 1522 and 1526 on the wire. Either convention is fine as long as you
     say which one you mean.
   explain: >-
-    These four bytes are why a trunk between devices with a 1500 MTU can drop full
-    size tagged frames while small packets sail through. Linux tolerates the tag on
-    a 1500 MTU port, plenty of hardware does not.
+    1500 of payload plus 14 of Ethernet header is 1514, and the tag inserts 4 more
+    into the header, not the payload, giving 1518. These four bytes are why a trunk
+    between devices with a 1500 MTU can drop full size tagged frames while small
+    packets sail through. Linux tolerates the tag on a 1500 MTU port, plenty of
+    hardware does not.
 
 - id: m09.q11
   type: mcq
@@ -375,9 +406,12 @@
       bridge vlan del dev eth0 vid 1
       bridge vlan add dev eth0 vid 10 pvid untagged
   explain: >-
-    This is the single most common Linux VLAN fault. The host can still be reached
-    on VLAN 1, so the port looks alive, and every host that made the same mistake
-    can talk to every other one across VLAN boundaries.
+    Membership and classification are independent settings: `untagged` only shapes
+    egress, so adding VLAN 10 membership moves no ingress traffic anywhere, and a
+    port always has a PVID, so nothing is dropped. This is the single most common
+    Linux VLAN fault. The host can still be reached on VLAN 1, so the port looks
+    alive, and every host that made the same mistake can talk to every other one
+    across VLAN boundaries.
 
 - id: m09.q12
   type: mcq
@@ -413,4 +447,7 @@
     not a switch.
   explain: >-
     Subinterface for a host, VLAN-aware bridge for a switch. Choosing the wrong one
-    is the usual reason a Linux VLAN setup half works.
+    is the usual reason a Linux VLAN setup half works. A bridge forwards frames
+    between ports, which this box does not have and should not do; secondary
+    addresses on eth0 all leave untagged and land in one VLAN; macvlan multiplies
+    MAC addresses on a segment and never reads a tag.

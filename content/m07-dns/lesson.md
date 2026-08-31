@@ -22,6 +22,19 @@ authoritative server, which holds the zone and answers from it.
 Five places, then, and each can fail on its own: hosts file, stub, cache,
 recursive, authoritative.
 
+The stub and the recursive resolver are split for a reason: cost. A fresh
+lookup walks root, TLD and zone servers, several round trips. The recursive
+resolver pays that once and then serves every client on the site from cache
+until the TTL runs out. This is also why restarting an application rarely fixes
+a DNS fault: the stale answer lives in a shared cache one or two stages away,
+and the restart never touches it.
+
+One misconception to kill early: two `nameserver` lines in resolv.conf are not
+load balancing. The stub asks the first, waits out a timeout of about five
+seconds, then tries the second. A dead first resolver does not break lookups,
+it makes every uncached one hang for the timeout, which lands on your desk as
+"everything is slow" and not as "DNS is down".
+
 ## getent and dig disagree on purpose
 
     getent hosts db.example.com
@@ -37,6 +50,12 @@ from a search-domain expansion, not from the DNS you are debugging. When `dig`
 answers and `getent` does not, look at `nsswitch.conf` and at what the
 application's own resolver is doing. Ask both questions every time. The gap
 between them is where a whole class of "it works on my machine" lives.
+
+Search domains produce their own version of the gap. With `search corp.internal`
+in resolv.conf, `getent hosts db` and `ping db` both ask the DNS for
+db.corp.internal. `dig db` sends the bare label as written and reports NXDOMAIN
+for a name no application ever queried. Test the exact name the application
+asks, or you spend the afternoon debugging a query that never happened.
 
 ## Reading dig
 
@@ -80,6 +99,17 @@ Every server in the chain agreed. Stop debugging the servers and check the name.
 One line separates the first two: if `dig @resolver` gives SERVFAIL but
 `dig @authoritative` gives an answer, the fault is between the resolver and the
 origin, and it is not your zone data.
+
+A fourth failure carries no status word at all: truncation. An answer too large
+for the UDP packet comes back with the tc flag set, and the client retries the
+same query over TCP. dig announces the retry:
+
+    ;; Truncated, retrying in TCP mode.
+
+A firewall that permits UDP 53 and blocks TCP 53 passes every small answer and
+kills the large ones. That shows up as one name failing while the rest of DNS
+works, usually a name with many addresses or a fat TXT record. `dig +tcp`
+settles it in one command.
 
 ## TTL, negative caching, and "it has not propagated"
 

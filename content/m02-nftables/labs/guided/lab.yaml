@@ -19,6 +19,10 @@ prompt: |
 
   Build a host firewall on fw, one step at a time. Work on fw.
 
+  These four steps are the skeleton of every host firewall you will meet: a
+  default, loopback, state, then the short list of services. Everything else in
+  real rulesets is variation on this frame.
+
   Step 1. Create a table in the inet family with one base chain on the input
           hook, type filter, priority filter, policy drop. Write the whole thing
           to a file and load it with `nft -f`, so there is never a moment when

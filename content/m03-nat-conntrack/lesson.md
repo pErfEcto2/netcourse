@@ -6,6 +6,17 @@ in both directions, is rewritten from the record. That record is a conntrack
 entry, which is why stateful NAT cannot exist without connection tracking, and
 why an exhausted conntrack table breaks NAT before it breaks anything else.
 
+The nat chains only ever see the packet that starts a flow. Once the entry
+exists, every later packet, replies included, skips them: the kernel finds the
+entry, applies the recorded rewrite, done. Two things follow. There is no
+reverse NAT rule to write, because the reply translation is the entry read
+backwards. And changing a rule does not touch flows that already have an entry.
+Fix a wrong DNAT, test again, and the test can still fail, because the old
+entry still steers matching packets to the old destination. A TCP retry
+usually escapes by picking a fresh source port; a UDP client that reuses its
+port does not. Delete the stale entry before you retest:
+`conntrack -D -p udp --dport 53`.
+
 ## Four rewrites, four places
 
     snat        rewrite the source to an address you name        postrouting
@@ -94,6 +105,19 @@ The reply tuple says the server is 10.20.1.20:8443, so DNAT happened, and it say
 the reply is expected back at 10.20.1.1, so SNAT happened too. That is a working
 hairpin, proved in one line.
 
+The prefix `tcp 6 118` reads: protocol, protocol number, and the seconds this
+entry has left to live. Every packet that matches resets the countdown to the
+state's timeout: 120 seconds for TIME_WAIT, 432000 (five days) for ESTABLISHED.
+Watch the same flow arrive in `conntrack -E` and one detail stands out:
+
+    [NEW] tcp 6 120 SYN_SENT src=10.20.1.30 dst=198.51.100.1 sport=51244 \
+        dport=443 [UNREPLIED] src=10.20.1.20 dst=10.20.1.1 sport=8443 dport=51244
+
+The NEW event already carries the fully translated reply tuple. The whole
+translation is decided on the SYN, before the server has said a word. If the
+tuples are wrong, they were wrong from the first packet, and no later packet
+will fix them.
+
 The states are TCP states plus conntrack's own. `NEW` and `ESTABLISHED` are the
 ones your rules match. `ASSURED` is a flag, not a state, and it means the flow
 has seen traffic both ways, which matters because only unassured entries get
@@ -108,6 +132,13 @@ already connected and refuses everyone else. Check `conntrack -C` against
 `sysctl net.netfilter.nf_conntrack_max`, and read `conntrack -S` for
 `insert_failed`. In a container network namespace that knob is read-only, because
 the table is shared with the host.
+
+Conntrack is not tied to NAT. The moment any rule matches on `ct state`, every
+flow through the box is tracked, so a stateful firewall that never translates
+anything fills the same table. The five-day ESTABLISHED timeout is how it fills:
+a client that vanishes without a FIN leaves an entry that sits there for five
+days, and a few thousand of those a day is a full table in a week with almost
+no live traffic behind it.
 
 SNAT port exhaustion is the other one. Every masqueraded flow needs a unique
 combination of source port and destination, so one public address gives you about

@@ -13,6 +13,8 @@ prompt: |
   Somebody worked on this switched core during the change window and did not
   write down what they did. Hosts can still ping each other, so nothing looks
   broken from a desk, but the core no longer matches the site standard.
+  Degraded-but-working is the state monitoring does not catch, which is why a
+  core gets audited against a written standard instead of against green lights.
 
       h1 .11 --- eth0 [ sw1 ] eth1 =========== eth0 [ sw2 ] eth2 --- .12 h2
                         eth2 =========== eth1        eth3 --- .13 h3

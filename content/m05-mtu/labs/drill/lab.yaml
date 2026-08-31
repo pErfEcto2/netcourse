@@ -25,6 +25,9 @@ prompt: |
   change its configuration or its link, and h2 belongs to a partner who will not
   change their server. Both have already said no this week.
 
+  This constraint set, one router in the middle and nothing else, is the normal
+  case at any internet edge, and it is the reason MSS clamping exists at all.
+
   Make the large download work from h1, using only r1.
 
   Rules of engagement, and the verifier enforces all of them:

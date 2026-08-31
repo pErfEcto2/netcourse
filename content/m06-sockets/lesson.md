@@ -18,6 +18,12 @@ packets, and `retrans:0/17` says seventeen segments have been retransmitted over
 the life of this connection. A high retrans count with a healthy rtt is loss on
 the path. A rising rtt with no retrans is a slow peer or a full queue.
 
+cwnd is also a throughput ceiling in disguise. A connection can have at most
+cwnd times MSS bytes in flight per round trip, so this socket moves 10 times
+1448 bytes every 12.4 ms, about 1.2 MB/s, however fast the link underneath is.
+That one multiplication answers "why is the transfer slow on a 10 gig link"
+more often than any capture does.
+
 `-o` adds the timer column, so you see `timer:(keepalive,3min,0)` or
 `timer:(on,2.1sec,4)`. That second form is a retransmit timer on its fourth
 attempt, which is the difference between a connection that is idle and one that
@@ -62,6 +68,10 @@ retransmission cover it. The evidence lives here:
 drop at that stage for any reason, so it is always at least as large. If the SYN
 queue rather than the accept queue is the problem, `TcpExtSyncookiesSent` starts
 moving instead, and that is the kernel protecting itself rather than failing.
+The two counters exist because there are two queues, not one: a half-open
+connection waits in the SYN queue from the first handshake packet until the
+final ACK arrives, then moves to the accept queue until accept() collects it.
+Syncookies absorb overflow in the first. The second just drops.
 
 ## Which close state is your bug
 
@@ -73,7 +83,10 @@ that reuses the same four-tuple. Thousands of TIME_WAIT sockets on a busy client
 or proxy is normal. It is not a leak.
 
 FIN_WAIT2 means you closed, the peer acknowledged, and the peer has not closed
-its own side. You are waiting for them.
+its own side. You are waiting for them. `net.ipv4.tcp_fin_timeout` caps this
+wait for orphaned sockets, and that is all it does. The name misleads people
+into lowering it to shorten TIME_WAIT, which it does not touch: the 60 seconds
+there is a compile-time constant that no sysctl moves.
 
 CLOSE_WAIT is the mirror image, and it is the one to care about. The peer sent
 FIN, your kernel acknowledged it, and your application has still not called
@@ -86,7 +99,9 @@ it. Read it as a stack trace, not as a tuning problem.
 An outbound connection needs a free local port from `net.ipv4.ip_local_port_range`,
 which is typically 32768 to 60999, so about 28,000 ports per destination pair.
 A proxy that opens a fresh connection per request and closes it burns one port
-per request for 60 seconds of TIME_WAIT afterwards. At 500 requests a second you
+per request for 60 seconds of TIME_WAIT afterwards. The ceiling is arithmetic,
+not tuning: 28232 ports divided by 60 seconds is about 470 connections per
+second to one destination. At 500 requests a second you
 run out, and `connect()` starts returning EADDRNOTAVAIL.
 
 The fixes, in the order you should try them: reuse connections (keepalive or a
@@ -131,6 +146,17 @@ If `nstat` moves, it is TCP and the fix is a socket or a sysctl. If `ip -s -s
 link` moves, the packet died below TCP, at the device. If column 2 of
 `softnet_stat` moves, one CPU could not drain its backlog fast enough and the
 kernel dropped packets before any protocol ever saw them.
+
+"Moves" is the operative word, and nstat is built to show it. Run bare, it
+prints the change since its last run, kept in a per-user history file, so the
+test for any theory is: snapshot, reproduce the fault, run it again.
+
+    nstat > /dev/null        # snapshot
+    curl http://10.20.1.20:8080/   # reproduce
+    nstat                    # only the counters that moved in between
+
+`-az` ignores that history and dumps absolute values, zeros included, which is
+what you want on the first pass, before you know which counter to watch.
 
 One container note for the labs. Docker mounts `/proc/sys` read-only, which is
 why images tune sysctls at run time instead. Where a lab node needs you to write

@@ -19,6 +19,11 @@ prompt: |
       res  10.{{octet}}.3.53     recursive resolver, unbound
       auth 10.{{octet}}.3.54     authoritative server for {{zone}}.internal, bind
 
+  This is the smallest version of what every office network runs: one server
+  owns the zone data, one fetches answers for clients, and the client's stub
+  configuration decides who gets asked. Every fault in this module's drill
+  lives somewhere on this path, so learn here where each answer comes from.
+
   The config files are written and nothing is running. Containers have no
   systemd, so you start daemons directly and they daemonise themselves.
 

@@ -1,0 +1,22 @@
+# Nothing is configured on sw, and h3 has a bare eth0. The learner builds both
+# the switch and the host end of the trunk.
+nodes:
+  h1: {}
+  h2: {}
+  h3:
+    sysctls:
+      net.ipv4.conf.all.arp_ignore: "1"
+      net.ipv4.conf.all.rp_filter: "1"
+  sw: {}
+links:
+  - {a: h1, b: sw, a_ip: "10.{{octet}}.{{vlan_a}}.11/24"}
+  - {a: h2, b: sw, a_ip: "10.{{octet}}.{{vlan_b}}.12/24"}
+  - {a: h3, b: sw}
+# Each access host has an on-link route to the other VLAN's subnet. If the VLANs
+# leak, they reach each other, and the isolation check fails.
+routes:
+  h1:
+    - {to: "10.{{octet}}.{{vlan_b}}.0/24", dev: "eth0"}
+  h2:
+    - {to: "10.{{octet}}.{{vlan_a}}.0/24", dev: "eth0"}
+entry: sw

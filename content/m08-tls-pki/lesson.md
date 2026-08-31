@@ -22,6 +22,12 @@ Any other return code names the failure. Code 10 is an expired certificate, 9 is
 one that is not valid yet, 20 is a chain that does not reach a trust anchor, 62
 is a name mismatch. Each of those is a different repair, in a different place.
 
+When verification fails, resist `-k`. `curl -k` does not weaken the encryption,
+it skips the identity check, so you get a perfectly encrypted connection to
+whoever answered the socket. Use it once, to see the page while you diagnose.
+A `-k` that survives into a script turns every future man in the middle into a
+success.
+
 ## Verification is four separate questions
 
 A certificate is accepted only when all four answers are yes. Does the chain
@@ -29,6 +35,15 @@ reach a certificate the client already trusts? Does the name you asked for appea
 in the certificate? Is the certificate inside its validity window right now? Is it
 allowed to be used for this purpose? People say "the certificate is invalid" and
 stop there. Name which of the four failed, and the fix is usually obvious.
+
+The chain question is answered mechanically. Every certificate names its issuer
+and carries a signature made with the issuer's private key. The client checks
+that signature with the issuer's public key, then repeats one level up, and
+stops when it reaches a certificate already sitting in its own trust store.
+Trust is therefore a property of the client, not of the certificate: the same
+chain can verify on one machine and fail on the next, because the two machines
+hold different stores. "But it works from my laptop" is a statement about the
+laptop.
 
 ## The missing intermediate
 
@@ -61,6 +76,12 @@ never consulted, so a certificate with a SAN for the wrong name fails even when
 its CN is right.
 
     openssl x509 -in leaf.crt -noout -ext subjectAltName
+
+Wildcards match exactly one label. `DNS:*.example.net` covers shop.example.net
+and nothing else: not example.net itself, and not a.b.example.net. Move a
+service one level deeper in the naming scheme and the certificate that covered
+it stops matching, with an error that reads as a name mismatch against a name
+that looks right at a glance.
 
 SNI is the other half. One address can host many names, and the server has to
 choose a certificate before it has seen a single byte of HTTP. It chooses on the
@@ -102,6 +123,15 @@ A leaf carries the opposite claim, plus the name and the purpose:
 Extensions do not travel in the CSR by default, so you pass them at signing time
 with `-extfile`. Forget that file and you get a certificate with no SAN and no
 constraints, signed and useless.
+
+Check what you signed before you deploy it. `openssl verify` replays the
+client's chain decision offline, with inputs you control:
+
+    $ openssl verify -CAfile root.crt leaf.crt
+    leaf.crt: OK
+
+One command, and it fails with the same reasons a client would, before nginx is
+restarted and before anyone files a ticket.
 
 Distributing the root on Debian is two commands, and the file extension has to be
 `.crt` or the script skips it:

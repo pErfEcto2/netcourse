@@ -26,7 +26,10 @@ to check when a port carries nothing.
 The forwarding database maps a MAC address to a port. The switch fills it by
 watching source addresses. A frame that arrives on eth0 with source
 `de:e1:c7:aa:ba:04` teaches the switch that this address lives out of eth0. No
-host is ever asked and no protocol is involved. Lines marked `permanent` are the
+host is ever asked and no protocol is involved. Learning this way is also
+self-correcting: when a host moves to another port, the first frame from the
+new port overwrites the entry, which is why a live VM migration needs one
+gratuitous ARP from the new location and nothing else. Lines marked `permanent` are the
 bridge's own addresses; the learned entries are the short ones:
 
     de:e1:c7:aa:ba:04 dev eth0 master br0
@@ -57,6 +60,9 @@ Flooding that never stops is the fault. It has two causes worth knowing. The
 first is a port with learning off, so one host is never in the table. The second
 is a table too small or too short-lived to hold the entries, which is what a MAC
 flooding attack forces on purpose so that every frame is copied to the attacker.
+The test that finds both is a third host: unicast between h1 and h2 should be
+invisible to h3 after the first exchange, so run tcpdump on h3, and anything
+that keeps arriving there is being flooded.
 Broadcast and multicast are always flooded, which is why one broadcast domain
 and one switched network mean the same thing. Splitting that domain is what
 VLANs are for, and m09 covers them.
@@ -64,7 +70,9 @@ VLANs are for, and m09 covers them.
 ## One loop and the network stops
 
 An Ethernet frame has no TTL. Nothing in the header counts hops and nothing ever
-expires a frame in flight. Put two switches together with two cables and a single
+expires a frame in flight. That is by design: bridging was built to be invisible
+to hosts, so a bridge forwards the exact frame it received and there is no hop
+count for it to decrement. Put two switches together with two cables and a single
 broadcast circulates forever, is copied at every switch, and multiplies. The
 links saturate, the MAC table thrashes as the same address arrives on both ports,
 and the network is unusable within a second. That is a broadcast storm, and it is
@@ -74,7 +82,9 @@ why redundant cabling needs a protocol to manage it.
 
 802.1D solves this by turning the physical mesh into a loop-free tree. Every
 bridge announces a bridge id, which is a 2-byte priority followed by its MAC
-address. Lowest id wins the election and becomes the root. Because the MAC is the
+address. The announcements are BPDUs, small multicast frames sent every two
+seconds, and they are the only thing switches say to each other. Lowest id
+wins the election and becomes the root. Because the MAC is the
 tie breaker, a default priority of 32768 everywhere means the oldest or cheapest
 box on the floor wins by accident.
 
@@ -90,7 +100,9 @@ loop is blocked: still up, still receiving BPDUs, but discarding all data frames
     2: eth1: <BROADCAST,MULTICAST,UP,LOWER_UP> master br0 state blocking priority 32 cost 2
 
 A blocking port is the most misread line in switching. The link is healthy. It is
-doing its job.
+doing its job. It stays up on purpose: it keeps reading BPDUs, so the moment
+the forwarding path dies the tree recomputes and this port takes over.
+Blocking is redundancy in storage, not a wasted port.
 
 ## Port states and the 15 second wait
 
@@ -134,6 +146,16 @@ same channel group.
 
 Read that file when a bond misbehaves. It names the mode, the hash policy, the
 MII status of each slave, and for LACP the partner state, which is how you prove
-the switch is answering. Remember what a bond does not do: the hash pins each
+the switch is answering. The tell is the partner block:
+
+    Slave Interface: eth1
+    MII Status: up
+    details partner lacp pdu:
+        system mac address: 00:00:00:00:00:00
+        port state: 1
+
+An all-zero partner MAC means the switch never answered: carrier is up, the
+bond looks up, and LACP is negotiating with nobody. That is what a missing
+channel group looks like from the server side. Remember what a bond does not do: the hash pins each
 flow to one NIC, so two 10G links give one TCP session 10G, never 20G. Only many
 flows fill both, and `layer3+4` spreads them better than the default `layer2`.

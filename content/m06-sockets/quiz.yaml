@@ -29,7 +29,10 @@
   explain: >-
     Reading these two columns correctly is the whole accept-queue diagnosis. A
     Recv-Q that sits at or above Send-Q on a LISTEN socket means the application
-    is not accepting fast enough, or not at all.
+    is not accepting fast enough, or not at all. Answer a is the byte reading,
+    which is correct only for established sockets; on LISTEN both columns count
+    whole connections. Mid-handshake clients live in the SYN queue, which these
+    columns do not show at all.
 
 - id: m06.q02
   type: fill
@@ -127,7 +130,12 @@
       CLOSE_WAIT  peer closed, you have not. They are waiting for you. Your bug.
   explain: >-
     This is the single most useful state to recognise, because it converts a
-    network-looking symptom into an application bug report with evidence.
+    network-looking symptom into an application bug report with evidence. The
+    tempting answer is a kernel timeout, and there is none: the kernel cannot
+    know whether the process still means to read buffered data or send a final
+    reply before closing, so only close() can move the socket on. The network
+    answers are wrong because the FIN demonstrably arrived; that is what put
+    the socket into CLOSE_WAIT.
 
 - id: m06.q05
   type: mcq

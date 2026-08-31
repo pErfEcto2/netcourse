@@ -1,0 +1,20 @@
+nodes:
+  r1:
+    sysctls: {net.ipv4.ip_forward: "1"}
+  web: {}
+  cli: {}
+  out: {}
+segments:
+  lan:
+    members:
+      r1: "10.{{octet}}.1.1/24"
+      web: "10.{{octet}}.1.20/24"
+      cli: "10.{{octet}}.1.30/24"
+links:
+  - {a: r1, b: out, a_ip: "198.51.100.1/24", b_ip: "198.51.100.10/24"}
+routes:
+  web:
+    - {to: "default", via: "10.{{octet}}.1.1"}
+  cli:
+    - {to: "default", via: "10.{{octet}}.1.1"}
+entry: r1

@@ -14,6 +14,10 @@ prompt: |
   It was written by someone who knew what they were doing. It reads correctly
   and it does not behave correctly.
 
+  This is the normal field case: loading a ruleset catches syntax and nothing
+  catches intent, so a broken firewall usually loads clean and fails only under
+  traffic.
+
       trust  t1 10.{{octet}}.1.10 --- eth0 [ fw ] eth2 --- w1 10.{{octet}}.3.10  wan
                                             |
                                            eth1

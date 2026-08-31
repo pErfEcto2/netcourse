@@ -23,6 +23,11 @@ prompt: |
       curl --cert /lab/ca/client.crt --key /lab/ca/client.key \
            https://{{host}}.lab.internal:{{port}}/admin/
 
+  Certificate faults are a standing cause of self-inflicted outages, and the
+  error strings overlap: two faults on opposite sides of the wire can print
+  the same message. The discipline this drill trains is to read what the
+  server sends before trusting the client's one-line verdict.
+
   At least one of those is failing now. The PKI on disk is:
 
       /lab/ca/root.crt      root CA, in h1's trust store

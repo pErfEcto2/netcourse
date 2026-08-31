@@ -24,8 +24,12 @@
     its source, the switch learns it, and the flooding stops after one round
     trip.
   explain: >-
-    Flooding that never stops is the real fault. The usual causes are a port with
-    learning off and a table too small or too short-lived to hold the entry.
+    Flooding is the only move that still delivers a frame the switch cannot place,
+    and the reply is what teaches it the port, so the flood stops after one round
+    trip. There is no error signal at layer 2, a switch never queues frames waiting
+    for ARP, and the STP root keeps no address table for anyone else. Flooding that
+    never stops is the real fault; the usual causes are a port with learning off
+    and a table too small or too short-lived to hold the entry.
 
 - id: m10.q02
   type: mcq
@@ -61,8 +65,12 @@
     Replacing the transceiver changes nothing. Removing the port from the bridge
     would remove your redundancy and leave you with no protection at all.
   explain: >-
-    A blocking port is the most misread line in switching. Before you touch it,
-    compare root_id with bridge_id on both switches and confirm the loop is real.
+    UP and LOWER_UP in the flags say the port is enabled and carrier is present,
+    which rules out a dead cable and an admin shutdown, and the cost is 2 on all
+    three ports, so nothing was retired for cost. `state blocking` is a spanning
+    tree decision to discard data frames on purpose. A blocking port is the most
+    misread line in switching; before you touch it, compare root_id with bridge_id
+    on both switches and confirm the loop is real.
 
 - id: m10.q03
   type: fill
@@ -92,8 +100,11 @@
     one copy out of eth1 and nothing out of eth0 or eth2. Had the address been
     missing, the same frame would have gone out of both eth0 and eth2 instead.
   explain: >-
-    This one lookup is the whole job of a switch, and `bridge fdb show` is how you
-    answer "which port is that server on" without walking to the rack.
+    The destination matches a learned entry, so this is a known unicast: exactly
+    one copy leaves, out of eth1, and no other port sees it. Had the entry been
+    missing or expired, the frame would have been flooded out of eth0 and eth2
+    instead. This one lookup is the whole job of a switch, and `bridge fdb show` is
+    how you answer "which port is that server on" without walking to the rack.
 
 - id: m10.q04
   type: numeric
@@ -121,8 +132,11 @@
     edge ports exist. RSTP 802.1w replaces the timers with a handshake between
     neighbours and converges in well under a second.
   explain: >-
-    In the labs you shorten this with `forward_delay 400`, which is 4 seconds,
-    because the value is in centiseconds.
+    Listening and learning each last one forward delay, so 15 plus 15 gives 30
+    seconds before data flows, which is longer than many servers take to boot. The
+    timers exist because classic 802.1D has no way to ask a neighbour whether
+    forwarding is safe yet. In the labs you shorten this with `forward_delay 400`,
+    which is 4 seconds, because the value is in centiseconds.
 
 - id: m10.q05
   type: mcq
@@ -154,8 +168,12 @@
 
       ip link set br0 type bridge priority 4096
   explain: >-
-    Read the result with `cat /sys/class/net/br0/bridge/root_id` and compare it
-    with bridge_id. Equal means this bridge is the root.
+    The election compares bridge ids, priority first and MAC as the tie breaker, so
+    equal default priorities hand the decision to the MAC, usually the oldest box
+    on the floor. Port count, boot order and link speed are not part of the bridge
+    id, so they cannot decide anything. Read the result with `cat
+    /sys/class/net/br0/bridge/root_id` and compare it with bridge_id. Equal means
+    this bridge is the root.
 
 - id: m10.q06
   type: order_steps
@@ -184,8 +202,11 @@
     learns no addresses. In learning it fills the forwarding database while still
     discarding data, so the table is warm the moment it starts forwarding.
   explain: >-
-    A port that never leaves listening is a port whose neighbour is not answering.
-    A port that sits in blocking forever is doing the job it was given.
+    Blocking comes first because it is the only state that cannot create a loop,
+    and listening settles the port's role before learning fills the table, so the
+    table is warm the moment forwarding starts. A port that never leaves listening
+    is a port whose neighbour is not answering. A port that sits in blocking
+    forever is doing the job it was given.
 
 - id: m10.q07
   type: numeric
@@ -220,8 +241,10 @@
 
     Equal values mean sw1 is now the root.
   explain: >-
-    Pick the root deliberately and write the value down. A root that moves when
-    somebody racks a new box is a root you do not control.
+    Lower wins and equal only ties, so 8192 would hand the election to the MAC tie
+    breaker you were told to avoid; 4096 is the largest step strictly below sw2's
+    value. Pick the root deliberately and write the value down. A root that moves
+    when somebody racks a new box is a root you do not control.
 
 - id: m10.q08
   type: mcq
@@ -255,6 +278,9 @@
     A high port cost changes path selection, not the election, and learning off
     only breaks the MAC table.
   explain: >-
+    Root guard refuses only the superior BPDU, so the election is safe and the port
+    keeps carrying traffic for the guests. BPDU guard would also have stopped the
+    takeover, but by shutting the port and taking every guest offline with it.
     Turn root_block on for every port that faces a server, a hypervisor or a
     container host. Those machines run bridges and speak STP whether you meant
     them to or not.
@@ -290,8 +316,12 @@
     sends frames alternately down both ports, so the switch sees the same source
     MAC flapping between two ports and the MAC table thrashes.
   explain: >-
-    active-backup is the safe default across two switches that are not stacked.
-    Check the result in /proc/net/bonding/bond0, which names the active slave.
+    Only one NIC transmits at a time, so the switch sees one MAC on one port and
+    needs no configuration at all. Mode 4 needs a matching LACP channel group on
+    the switch, and mode 0 makes the same source MAC flap between two ports, so
+    the switch's table thrashes. active-backup is the safe default across two
+    switches that are not stacked. Check the result in /proc/net/bonding/bond0,
+    which names the active slave.
 
 - id: m10.q10
   type: mcq
@@ -325,8 +355,12 @@
     router lands on the same NIC. `layer3+4` adds addresses and ports and spreads
     many flows far better. It still cannot split a single one.
   explain: >-
-    Say this out loud before anyone buys a bond to fix a slow backup: aggregation
-    adds paths, never speed for one stream.
+    A bond must not reorder frames inside a conversation, so it hashes fixed header
+    fields and pins each flow to one NIC, and a single TCP connection therefore
+    tops out at one link's bandwidth. LACP control traffic is a frame a second, not
+    half the capacity, and MTU changes efficiency, not the ceiling. Say this out
+    loud before anyone buys a bond to fix a slow backup: aggregation adds paths,
+    never speed for one stream.
 
 - id: m10.q11
   type: predict_output
@@ -361,6 +395,9 @@
 
     Confirm with `bridge fdb show br br0` after h1 sends one packet.
   explain: >-
+    With learning off, h1's source address is never written into the table, so
+    every lookup for h1 misses forever and every frame to it is flooded out of all
+    other ports. The traffic still arrives, which is why nobody notices for months.
     Permanent flooding is invisible from the endpoints and obvious from a third
     host with tcpdump running. That is the test that finds it.
 
@@ -392,6 +429,9 @@
     idea PortFast. Pair it with BPDU guard, so the moment something on that port
     does send a BPDU, the port is shut and your assumption is enforced.
   explain: >-
-    An unprotected edge port is how a hypervisor or a cheap desk switch quietly
-    joins your spanning tree. The speed is worth having, the guard is what makes
-    it safe.
+    802.1D waits out timers because it cannot ask a neighbour whether forwarding is
+    safe; RSTP's proposal and agreement exchange answers that question directly, so
+    the timers go away rather than getting faster hardware. An edge port skips even
+    the handshake because a host port has no loop to fear. An unprotected edge port
+    is how a hypervisor or a cheap desk switch quietly joins your spanning tree.
+    The speed is worth having, the guard is what makes it safe.

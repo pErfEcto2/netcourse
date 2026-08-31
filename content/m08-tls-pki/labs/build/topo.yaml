@@ -1,0 +1,6 @@
+nodes:
+  h1: {}
+  srv: {}
+links:
+  - {a: h1, b: srv, a_ip: "10.{{octet}}.1.10/24", b_ip: "10.{{octet}}.1.20/24"}
+entry: h1

@@ -22,6 +22,10 @@ prompt: |
   Something on h1 is also pinging h2 once a second. That noise is deliberate:
   your captures must not contain it.
 
+  A clean capture pair from both sides of a NAT is the same move you will use
+  on any router you suspect of rewriting or eating traffic, so the setup here
+  is the exercise, not overhead.
+
   Step 1. On h1, turn the segmentation and receive offloads off on eth0.
   Step 2. Capture the fetch on h1 eth0 into /lab/inside.pcap. TCP port {{port}}
           only, nothing else in the file.

@@ -27,6 +27,9 @@
     Bisecting between a size that works and one that does not, then adding 28,
     gives you the path MTU without asking anyone for access to anything.
   explain: >-
+    The tempting wrong answer is 1400 itself, which forgets that -s counts only
+    the ICMP payload: 8 bytes of ICMP header and 20 of IPv4 ride on top before
+    the packet is measured against the MTU, so the payload must stop 28 short.
     Once the sender has cached the path MTU, the failure message changes from
     "Frag needed" coming back from a router to "local error: message too long"
     raised by your own kernel before the packet is ever sent.
@@ -61,7 +64,10 @@
     nothing about the path MTU.
   explain: >-
     TCP always behaves like -M do, because Linux sets DF on every TCP packet.
-    That is why the ping bisection predicts what TCP will do.
+    That is why the ping bisection predicts what TCP will do. The other two
+    settings defeat the measurement: with want the kernel fragments locally and
+    with dont a router may fragment in transit, so the oversized packet arrives
+    either way and tells you nothing about the path.
 
 - id: m05.q03
   type: mcq
@@ -193,6 +199,9 @@
   explain: >-
     Every encapsulation has a number: GRE 24, VXLAN 50, WireGuard over IPv4 60,
     IPsec ESP around 73. Measure the underlay, subtract, set it explicitly.
+    The common wrong answers start from 1500 instead of the measured 1450, or
+    subtract the 40 bytes of transport headers from the underlay instead of
+    from the tunnel MTU. Work outside in and each subtraction has one place.
 
 - id: m05.q06
   type: predict_output

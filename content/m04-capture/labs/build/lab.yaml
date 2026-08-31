@@ -1,0 +1,88 @@
+id: m04.lab.build
+kind: build
+title: Who killed the connection
+difficulty: 3
+timebox_s: 2100
+entry: h1
+tags: [tcpdump, tshark, rst, forensics]
+seed_vars:
+  octet: octet
+  port: "port:8000-8999"
+prompt: |
+  A fetch that worked last week now dies the moment the request goes out.
+
+      h1 ---- eth0 [ r1 ] eth1 ---- h2
+      10.{{octet}}.1.10   10.{{octet}}.2.1   10.{{octet}}.2.10:{{port}}
+
+  On h1:
+
+      $ curl -v http://10.{{octet}}.2.10:{{port}}/report.bin
+      * Connected to 10.{{octet}}.2.10 port {{port}}
+      > GET /report.bin HTTP/1.1
+      * Recv failure: Connection reset by peer
+
+  The team that runs h2 says the application logged no request at all, and a
+  capture on their side shows no reset leaving the box. They are pointing at
+  your client.
+
+  This is the standard blame triangle: two teams, each with a clean capture of
+  their own side, and a network between them that nobody owns. The only exit is
+  evidence precise enough that both teams stop looking at each other.
+
+  Settle it with evidence. Produce four files:
+
+    /lab/client.pcap   the fetch captured at h1, the flow only
+    /lab/server.pcap   the same fetch captured on the far side of r1, the flow only
+    /lab/ttl.txt       the IP TTL of the SYN-ACK and the IP TTL of the reset, as
+                       seen at h1. Two numbers, any layout.
+    /lab/verdict.txt   one word and nothing else: client, server or network
+
+  Take both captures during the same fetch. A reset only happens once.
+hints:
+  - "Three parties can be at fault and you can eliminate two of them by proving where the reset was born. One capture cannot do that, because a capture only shows what reached that one point."
+  - "Capture at h1 and on r1's far interface at the same time, then compare. In the client file, look at the IP TTL of the reset against the TTL of a packet the server certainly sent. tshark -Y 'tcp.flags.reset==1' -T fields -e ip.src -e ip.ttl"
+  - "Start both captures with a 'tcp port {{port}}' filter, run one curl, stop both. The genuine SYN-ACK crossed r1, so its TTL is 64 minus the hops. Compare that number with the reset's. Then write the two numbers into /lab/ttl.txt and the guilty party into /lab/verdict.txt."
+solution: |
+  Two captures, one fetch. On r1:
+
+    tcpdump -ni eth1 -s0 -w /lab/server.pcap 'tcp port {{port}}'
+
+  On h1:
+
+    tcpdump -ni eth0 -s0 -w /lab/client.pcap 'tcp port {{port}}'
+    curl -s -o /dev/null http://10.{{octet}}.2.10:{{port}}/report.bin
+
+  Read the client file:
+
+    tshark -r /lab/client.pcap -T fields -e frame.number -e ip.src -e ip.ttl \
+      -e tcp.flags.str -e tcp.len
+    1  10.{{octet}}.1.10  64  ......S.    0
+    2  10.{{octet}}.2.10  63  ....A.S.    0
+    3  10.{{octet}}.1.10  64  ....A...    0
+    4  10.{{octet}}.1.10  64  ....AP..   88
+    5  10.{{octet}}.2.10  64  ....A.R.    0
+
+  Frame 2 came from h2 with ttl=63, one router crossed. Frame 5 claims the same
+  source with ttl=64, no router crossed. It was made on this segment.
+
+    echo "63 64" > /lab/ttl.txt
+
+  Read the server file:
+
+    tshark -r /lab/server.pcap -Y 'tcp.flags.reset==1' | wc -l
+    0
+
+  The request never reached h2 and h2 never sent a reset. r1 is dropping the
+  request and answering for the server:
+
+    nft list ruleset          # on r1
+    ... tcp dport {{port}} tcp flags & psh == psh reject with tcp reset
+
+    echo network > /lab/verdict.txt
+explain: |
+  Three facts together make the case, and no two of them are enough. The reset
+  arrived with the wrong TTL, so it came from closer than the server. The far
+  capture has no reset, so the server did not send one. The far capture has no
+  request either, so the client is not the one that gave up. That is what "prove
+  it was the network" means: not a guess about which side smells worse, but two
+  files that cannot both be true of any other story.

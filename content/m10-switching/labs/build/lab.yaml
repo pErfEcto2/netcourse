@@ -1,0 +1,90 @@
+id: m10.lab.build
+kind: build
+title: Two switches, two cables, one blocked port
+difficulty: 4
+timebox_s: 2700
+entry: sw1
+tags: [bridge, stp, loop, root-bridge]
+seed_vars:
+  octet: octet
+  prio: "choice:4096|8192|12288"
+prompt: |
+  Two switches with a redundant cable between them, which means a physical loop.
+  Nothing is configured on either switch. Every site that cares about a cable
+  failure runs this shape somewhere, and the price of the redundancy is that
+  the loop has to be managed by a protocol rather than by hoping.
+
+      h1 .11 --- eth0 [ sw1 ] eth1 =========== eth0 [ sw2 ] eth2 --- .12 h2
+                        eth2 =========== eth1
+
+      sw1 eth1 to sw2 eth0, and sw1 eth2 to sw2 eth1. Both are real cables.
+      Hosts are 10.{{octet}}.0.11 and 10.{{octet}}.0.12, both /24.
+
+  Build a switched core that survives losing either cable.
+
+  Requirements:
+    1. br0 on sw1 and on sw2, both up, both running STP.
+    2. Every port on both switches is a member of br0, including BOTH cables
+       between the switches. Every one of them stays administratively up.
+    3. sw1 is the root bridge, and it is root because you set its priority to
+       {{prio}}, not because it happened to win on MAC address.
+    4. Exactly one port in the whole topology ends up blocking.
+    5. h1 pings h2.
+
+  Read the order of these commands before you type them. Create each bridge with
+  STP already on, and only then enslave the ports. A bridge that has both cables
+  in it with STP off is a broadcast storm, and you will have built it yourself.
+
+  Use `forward_delay 400` on both bridges. The value is in centiseconds, so that
+  is 4 seconds instead of the default 15, and a port reaches forwarding in 8
+  seconds instead of 30. Convergence still takes time: poll `bridge link show`
+  until it settles rather than assuming it already has.
+hints:
+  - "A loop between two switches is not a wiring mistake here, it is the point. You need the two switches to talk to each other, agree which one is in charge, and have the loser shut one of its own ports. Do not remove a cable, and do not shut a port yourself."
+  - "The protocol is 802.1D spanning tree, turned on per bridge with `stp_state 1` and tuned with `forward_delay`. The election is decided by bridge id, which is `priority` followed by the MAC, and you set priority with `ip link set br0 type bridge priority <n>`. Read the outcome from `bridge link show` and from root_id and bridge_id under /sys/class/net/br0/bridge/."
+  - "On each switch: ip link add br0 type bridge stp_state 1 forward_delay 400, then ip link set br0 up, then enslave every eth to br0. On sw1 only, set priority {{prio}}. Then poll bridge link show on sw2 until one port reads blocking."
+solution: |
+  On sw1:
+
+    ip link add br0 type bridge stp_state 1 forward_delay 400 priority {{prio}}
+    ip link set br0 up
+    for i in eth0 eth1 eth2; do ip link set $i master br0; ip link set $i up; done
+
+  On sw2:
+
+    ip link add br0 type bridge stp_state 1 forward_delay 400
+    ip link set br0 up
+    for i in eth0 eth1 eth2; do ip link set $i master br0; ip link set $i up; done
+
+  Wait for it to settle, then prove all three results.
+
+  Who won the election, asked on both switches:
+
+    cat /sys/class/net/br0/bridge/bridge_id
+    cat /sys/class/net/br0/bridge/root_id
+
+  On sw1 those two are equal, which is what "I am the root" looks like. On sw2
+  root_id holds sw1's bridge id and bridge_id holds sw2's own, so sw2 knows it
+  lost and to whom.
+
+  Which port paid for the loop:
+
+    bridge link show          # on sw2, one port reads state blocking
+
+  sw2 keeps its lower-cost port to the root as its root port and blocks the
+  other. Both cables are still in the bridge and both are still up, so pulling
+  the forwarding one moves traffic onto the blocked one within seconds.
+
+  And the traffic itself, from h1:
+
+    ping -c2 10.{{octet}}.0.12
+explain: |
+  Two things were decided here and it is worth keeping them apart. The election
+  decided which switch is the root, and you controlled that with priority. The
+  port roles were then computed by every other switch from its cost to that root,
+  and that is what put one port into blocking.
+
+  Setting the priority is the part people skip. Left at the default 32768
+  everywhere, the root is whichever box has the lowest MAC address, which is
+  arbitrary, undocumented, and changes the day someone racks new hardware. Your
+  traffic then flows through a switch nobody chose.

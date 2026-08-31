@@ -18,6 +18,10 @@ prompt: |
   already. srv has one route, for 198.51.100.0/24, and has never heard of
   10.{{octet}}.0.0/16.
 
+  This is the shape of nearly every network you will run: private addresses on
+  the inside, one public address on the router, and a far side that can only
+  route back to the public range.
+
   Step 1. From c1, run `curl -m3 http://198.51.100.10:{{svc}}/` and watch it
           hang. On r1, run `tcpdump -nni eth1 port {{svc}}` and run the curl
           again. The request leaves. Nothing comes back. Say why before you

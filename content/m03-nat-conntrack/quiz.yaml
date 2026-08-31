@@ -29,8 +29,13 @@
     The standard priorities encode this: dstnat is -100, filter is 0, srcnat is
     +100.
   explain: >-
-    Every NAT bug that produces "the rule is there and nothing happens" is either
-    this, or a filter rule that drops the packet after the translation.
+    The routing decision sits between the two hooks: it reads the destination
+    and picks the outgoing interface, so the destination must be rewritten
+    before it and the source after it. Speed has nothing to do with it, and the
+    nat type does attach to other hooks (input and output exist for local
+    traffic). Every NAT bug that produces "the rule is there and nothing
+    happens" is either this, or a filter rule that drops the packet after the
+    translation.
 
 - id: m03.q02
   type: mcq
@@ -73,9 +78,13 @@
       oifname "eth0" ip saddr 10.20.1.0/24 ip daddr 10.20.1.20 tcp dport 8080 \
         snat to 10.20.1.1
   explain: >-
-    "It works from my phone and not from my desk" is the field report for this
-    fault. The phone is outside, the desk is inside, and the difference is
-    whether the reply passes back through the router.
+    The router does not drop the packet, it translates and forwards it, and the
+    reply is not late, it arrives fast and from the wrong address. The client
+    matches replies on the full four-tuple, finds no socket that talks to
+    10.20.1.20:8080, and resets at once. "It works from my phone and not from
+    my desk" is the field report for this fault: the phone is outside, the desk
+    is inside, and the difference is whether the reply passes back through the
+    router.
 
 - id: m03.q03
   type: fill
@@ -131,7 +140,9 @@
     NAT is not permission. A DNAT rule rewrites the destination and hands the
     packet back to the routing decision, which then delivers it to your forward
     chain with the new address. If nothing there accepts it, the drop policy
-    ends it and the ruleset still reads as correct.
+    ends it and the ruleset still reads as correct. `ct status dnat` accepts
+    exactly the flows a nat rule translated, so it stays right through address
+    and port changes that would silently strand a literal daddr match.
 
 - id: m03.q04
   type: predict_output
@@ -168,7 +179,10 @@
   explain: >-
     Reading the two tuples side by side is the fastest NAT diagnostic there is.
     If the reply tuple's source is not the internal server, DNAT did not happen.
-    If its destination is the real client, SNAT did not happen.
+    If its destination is the real client, SNAT did not happen. The server
+    answers whatever source address it sees, so the reply tuple's destination
+    names the machine the server believes it is talking to: here, the router at
+    10.20.1.1.
 
 - id: m03.q05
   type: mcq
@@ -202,7 +216,11 @@
     cheaper per flow and it says exactly which address you meant.
   explain: >-
     Both land on the postrouting hook and both do the same thing to the packet.
-    The choice is about who owns the address, not about the translation.
+    The choice is about who owns the address, not about the translation. A cron
+    job refreshing an snat rule leaves a window after every lease change where
+    new flows are stamped with a dead address. redirect is a destination
+    rewrite for delivering traffic to the local machine, the opposite job
+    entirely.
 
 - id: m03.q06
   type: mcq
@@ -241,7 +259,10 @@
   explain: >-
     "Existing connections fine, new connections refused" is the fingerprint of a
     per-flow resource running out. Conntrack capacity is the first candidate on a
-    NAT router, SNAT port exhaustion is the second.
+    NAT router, SNAT port exhaustion is the second. Socket counts and listen
+    backlogs live on the endpoint that terminates connections, and a router
+    terminates none of these flows. Ring buffer drops would degrade established
+    traffic too, which is exactly what is not happening here.
 
 - id: m03.q07
   type: numeric
@@ -283,7 +304,9 @@
   explain: >-
     This is why SNAT port exhaustion is destination-specific. The same office
     behind the same one address can hold hundreds of thousands of flows spread
-    over many destinations, and still fail against a single busy endpoint.
+    over many destinations, and still fail against a single busy endpoint. No
+    sysctl adds bits to a 16 bit field, so the cures are more public addresses
+    or fewer concurrent flows per destination.
 
 - id: m03.q08
   type: order_steps
@@ -318,7 +341,11 @@
          does not work".
   explain: >-
     The order matters because each step splits the remaining ground in half. The
-    same four steps in a different order still find the fault, they take longer.
+    listener check goes first because it is one command that can invalidate
+    every other finding. After that you follow the packet in kernel order: the
+    rule that should fire, the conntrack entry that proves it fired, and the
+    filter counters that show what happened to the result. The same four steps
+    in a different order still find the fault, they take longer.
 
 - id: m03.q09
   type: mcq
@@ -354,9 +381,13 @@
     `dnat to 127.0.0.1:53` does not work for forwarded traffic. The loopback
     address is not routable from another host, and the kernel drops the result.
   explain: >-
-    This is the standard shape for a transparent proxy or a forced resolver. The
-    same pattern with `redirect to :3128` is how traffic is pushed into a caching
-    proxy without configuring the clients.
+    `redirect` is a dnat to an address the receiving interface already holds,
+    so no address appears in the rule and it survives renumbering. `dnat to
+    127.0.0.1` fails for forwarded traffic, because loopback is not routable
+    from another host and the kernel drops the result. The two source rewrites
+    change where replies go, not where the query is delivered. The same pattern
+    with `redirect to :3128` is how traffic is pushed into a caching proxy
+    without configuring the clients.
 
 - id: m03.q10
   type: fill
@@ -394,4 +425,6 @@
   explain: >-
     `-L` answers "what is tracked right now". `-E` answers "what changed while I
     was doing that", which is the question you actually have when you are
-    reproducing a fault on demand.
+    reproducing a fault on demand. The NEW event already carries the translated
+    reply tuple, so a wrong translation is visible at the moment the flow is
+    created, not after the fact.

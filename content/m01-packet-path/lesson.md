@@ -26,15 +26,33 @@ you will stop reading it after the second node.
 ## The routing decision is not a guess
 
 The kernel picks a route by longest prefix match: the most specific route that
-contains the destination wins. A `/32` beats a `/24` beats a `/0`. Rather than
-reading the table and simulating that in your head, ask the kernel directly:
+contains the destination wins. A `/32` beats a `/24` beats a `/0`. Note what is
+not in that sentence: order. The routing table is not read top to bottom the way
+a firewall chain is, and the order `ip route` prints is cosmetic. People carry
+the firewall model over and it does not apply here. A default route is nothing
+special either; it is just `0.0.0.0/0`, the least specific prefix possible, which
+is exactly why every other route beats it.
 
-    ip route get 10.20.2.10
+Rather than reading the table and simulating the match in your head, ask the
+kernel directly:
+
+    $ ip route get 10.20.2.10
+    10.20.2.10 via 10.20.1.1 dev eth0 src 10.20.1.50 uid 0
 
 It answers with the chosen route, the outgoing interface, and the source address
 it will stamp on the packet. That last part is the one people forget. A multi-homed
 host picks a source address as part of the routing decision, and picking the wrong
 one is the cause of a whole family of "the reply never comes back" faults.
+
+When no route matches at all, the failure is immediate and local:
+
+    $ ping 8.8.8.8
+    ping: connect: Network is unreachable
+
+That message comes from your own kernel before anything is transmitted. It is a
+different failure from a timeout, which means the packet left and nothing came
+back. The first says fix this routing table. The second says the fault is
+somewhere further along the path, and you have to go find it.
 
 You can also ask hypothetical questions, which is what makes it a debugging tool
 rather than a lookup:
@@ -50,6 +68,12 @@ everything in the firewall module hangs off it:
     ingress -> PREROUTING -> [routing decision] -+-> INPUT  -> local process
                                                  |
                                                  +-> FORWARD -> POSTROUTING -> egress
+
+The routing decision is the fork. It reads the destination address: an address
+that belongs to this machine sends the packet to INPUT, anything else to FORWARD.
+The common misreading is to treat the diagram as a sequence, as if transit
+traffic passed INPUT "on the way through". INPUT and FORWARD are alternatives,
+and every packet takes exactly one of them.
 
 Two consequences worth memorising now.
 
@@ -94,3 +118,13 @@ node says nothing about any other node.
 it by one. So 63 means exactly one hop: the packet was forwarded. A reply with
 `ttl=64` came from something on your own segment. Counting hops from the TTL is
 faster than running traceroute, and it works when traceroute is filtered.
+
+The decrement exists to kill routing loops: a packet bouncing between two
+misconfigured routers hits zero within 64 hops and is discarded instead of
+circling forever. That gives you a second diagnostic for free. Other systems
+start from other values, and the common ones are 64 for Linux and macOS, 128 for
+Windows, 255 for most network gear. A reply with `ttl=117` is a Windows box 11
+hops away; `ttl=249` is probably a router or switch answering you itself. Round
+up to the nearest common start value and subtract. In the labs the arithmetic is
+simpler: `ttl=64` means the reply never crossed r1, so if you expected forwarding
+you are talking to the wrong box or the wrong address.

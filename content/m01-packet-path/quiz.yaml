@@ -25,7 +25,10 @@
     That names the next hop, the interface and the source address in one line.
   explain: >-
     `ip route show` makes you simulate longest prefix match by eye, and it cannot
-    tell you the source address. `ip route get` asks the kernel to do it.
+    tell you the source address. `ip route get` asks the kernel to do it and
+    prints the decision itself: next hop, device, and the src address it would
+    stamp. `ping` proves reachability but names neither interface nor source, and
+    `traceroute` maps the hops beyond the first, which is not what was asked.
 
 - id: m01.q02
   type: numeric
@@ -52,9 +55,11 @@
     64 (Linux initial TTL) - 63 (received) = 1 router forwarded this reply.
     A reply from a host on your own segment arrives with ttl=64.
   explain: >-
-    Common initial TTLs: Linux and macOS 64, Windows 128, many network devices 255.
-    Reading the TTL is often faster than traceroute, and it still works when
-    traceroute is filtered.
+    Each router decrements TTL by one, so 64 minus 63 is exactly one forwarding
+    hop. TTL is per direction: the reply's TTL counts the hops the reply crossed,
+    not the round trip. Common initial TTLs: Linux and macOS 64, Windows 128, many
+    network devices 255. Reading the TTL is often faster than traceroute, and it
+    still works when traceroute is filtered.
 
 - id: m01.q03
   type: mcq
@@ -81,8 +86,12 @@
     interface the packet leaves by, and that is only known after routing. So SNAT
     belongs in POSTROUTING.
   explain: >-
-    This single fact explains the hook priorities you will meet in the firewall
-    module, and why a DNAT rule in the wrong chain silently does nothing.
+    The routing decision reads the destination address, so anything that rewrites
+    the destination must run before it. Earlier is not faster, so a is out;
+    POSTROUTING rewrites headers all day, that is where SNAT lives, so c is out;
+    conntrack sees packets at several hooks, so d is out. This single fact
+    explains the hook priorities you will meet in the firewall module, and why a
+    DNAT rule in the wrong chain silently does nothing.
 
 - id: m01.q04
   type: fill
@@ -109,8 +118,10 @@
 
     IPv6 has its own knob: net.ipv6.conf.all.forwarding
   explain: >-
-    It defaults to 0 and drops silently, with no counter and no log line, which is
-    exactly why it costs people so much time.
+    Wrong addresses and missing routes would already have shown up in `ip -br addr`
+    and `ip route`, which the prompt says are correct. Forwarding is the one thing
+    those outputs do not show: it defaults to 0 and drops silently, with no
+    counter and no log line, which is exactly why it costs people so much time.
 
 - id: m01.q05
   type: mcq
@@ -139,8 +150,11 @@
     INPUT is reached only when the routing decision concludes that the packet is
     addressed to this machine.
   explain: >-
-    This is why a rule written in INPUT to control traffic passing through a router
-    looks correct in the ruleset and never matches a single packet.
+    INPUT and FORWARD are alternatives selected by the routing decision, not
+    stages on one path, which rules out a and d. The destination is not local, so
+    the packet takes the FORWARD branch and c is out too. This is why a rule
+    written in INPUT to control traffic passing through a router looks correct in
+    the ruleset and never matches a single packet.
 
 - id: m01.q06
   type: predict_output
@@ -169,9 +183,11 @@
     call. Nothing is transmitted. `ip route get 8.8.8.8` gives the same verdict
     without sending anything.
   explain: >-
-    "Network is unreachable" is a local verdict from your own kernel. It is very
-    different from a timeout, which means the packet left and nothing came back.
-    Learning to separate those two saves hours.
+    "Network is unreachable" is a local verdict from your own kernel: no route
+    matched, so the connect() call fails before anything is transmitted. It is
+    very different from a timeout, which means the packet left and nothing came
+    back. The speed is the tell: the local error appears instantly, a timeout
+    takes seconds. Learning to separate those two saves hours.
 
 - id: m01.q07
   type: order_steps
@@ -198,8 +214,11 @@
     DNAT hooks into the first, SNAT into the last, and filtering for transit
     traffic into FORWARD.
   explain: >-
-    Memorise this spine now. Every rule you write in the firewall module attaches
-    to one of these four points.
+    The names carry the answer: PREROUTING and POSTROUTING are named for their
+    position relative to the routing decision, so those two are fixed, and FORWARD
+    is the transit branch between the decision and POSTROUTING. Memorise this
+    spine now. Every rule you write in the firewall module attaches to one of
+    these four points.
 
 - id: m01.q08
   type: mcq
@@ -227,5 +246,9 @@
     or read the peer index directly:
       ip -d link show eth0
   explain: >-
-    This is how you trace which container is on the other side of a cable, which
-    matters the moment a lab has more than two nodes.
+    A veth is a cable with two ends, and `@if29` names the interface index of the
+    peer end, which lives in another namespace. A VLAN would look different:
+    `eth0.29`, with a dot. MTU and queue counters have their own columns in
+    `ip link` output and never appear in the name. This is how you trace which
+    container is on the other side of a cable, which matters the moment a lab has
+    more than two nodes.

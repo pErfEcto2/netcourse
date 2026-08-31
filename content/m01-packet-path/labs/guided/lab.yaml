@@ -16,6 +16,11 @@ prompt: |
   r1 and h2 are configured. h1 has a cable and nothing else. Give h1 what it
   needs to reach h2, one step at a time.
 
+  This is the state of any freshly imaged box on a network without DHCP: link
+  up, nothing configured. Doing it by hand once shows you exactly what DHCP
+  hands out and which half is missing when a host can reach its own segment
+  but nothing beyond it.
+
   Step 1. Give h1 the address 10.{{octet}}.1.10/24 on eth0.
   Step 2. Give h1 a default route through r1 at 10.{{octet}}.1.1.
   Step 3. Confirm h1 reaches r1.

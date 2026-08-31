@@ -11,7 +11,9 @@ seed_vars:
   vlan_b: "int:100-199"
 prompt: |
   Four nodes. sw is an empty box with three cables in it and nothing configured.
-  You are going to turn it into a switch.
+  You are going to turn it into a switch. This is the smallest version of a real
+  access layer: two user ports that must not see each other, and one uplink that
+  carries both networks over a single cable.
 
       h1  eth0 --- eth0 [ sw ] eth2 --- eth0  h3   (trunk host)
       h2  eth0 --- eth1

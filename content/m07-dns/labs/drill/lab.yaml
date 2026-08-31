@@ -28,6 +28,10 @@ prompt: |
 
   It must return 10.{{octet}}.5.{{last}}.
 
+  This is the shape of most real DNS tickets: a name that resolved on Friday
+  and does not on Monday, with nothing in any application log. Three of the
+  four possible faults live on a machine the ticket never mentions.
+
   Find the stage that broke and fix it. The four places a lookup can die are the
   client stub, the resolver's policy, the resolver's cache, and the origin.
   Localise it before you change anything.

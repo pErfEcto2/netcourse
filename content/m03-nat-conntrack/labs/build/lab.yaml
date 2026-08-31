@@ -1,0 +1,117 @@
+id: m03.lab.build
+kind: build
+title: Publish it, then make it work from inside
+difficulty: 4
+timebox_s: 2400
+entry: r1
+tags: [nat, dnat, hairpin, conntrack]
+seed_vars:
+  octet: octet
+  web: "port:8000-8999"
+  pub: "port:9000-9999"
+prompt: |
+  One router, one internal web server, one internal client and one host out on
+  the public side.
+
+      web 10.{{octet}}.1.20 --+
+                              |
+      cli 10.{{octet}}.1.30 --+-- eth0 [ r1 ] eth1 --- out 198.51.100.10
+                                  10.{{octet}}.1.1     198.51.100.1
+
+  web answers HTTP on 10.{{octet}}.1.20:{{web}} and replies with its own node
+  name, so you can always tell who answered. It also has an admin port on 2222
+  that must never be published. r1 forwards and has no ruleset at all.
+
+  This is the standard port-forward job, and requirement 2 is the part most
+  production setups quietly get wrong. When it bites in real life, the ticket
+  reads "the site works from home but not from the office".
+
+  Publish the web service on the router's public address, port {{pub}}:
+
+    1. From out, `curl -m5 http://198.51.100.1:{{pub}}/` returns web.
+    2. From cli, the same command with the same public address also returns web.
+    3. web sees requests that came from inside as coming from 10.{{octet}}.1.1,
+       so its reply goes back through the router.
+    4. From out, port 2222 on 198.51.100.1 stays closed. Publishing one port
+       must not publish the others.
+
+  Every change goes on r1, and it is done with NAT. Do not add addresses or
+  routes to web, cli or out, and do not run a listener or a proxy on r1. All
+  three are checked.
+
+  Requirement 2 is the one that costs people an afternoon. Get requirement 1
+  working first, then try it from cli and watch what happens with
+  `tcpdump -nni eth0` on r1 and `conntrack -E` alongside it.
+hints:
+  - "Publishing from outside changes one thing about the packet, and the reply finds its own way home because it crosses the router anyway. From inside, the reply does not cross the router at all, because the two machines are neighbours. Work out what the server would have to believe for its reply to come back the way the request came."
+  - "You need two nat base chains: one on the hook before the routing decision, which rewrites the destination, and one on the hook after it, which rewrites the source. The second one must match only the requests that arrive and leave on the same interface, so ordinary traffic is left alone. Read your work with conntrack, not with the ruleset."
+  - |
+    Fill in the blanks on r1:
+
+      table ip nat {
+        chain prerouting {
+          type nat hook ______ priority dstnat; policy accept;
+          ip daddr 198.51.100.1 tcp dport {{pub}} dnat to ____________:{{web}}
+        }
+        chain postrouting {
+          type nat hook ______ priority srcnat; policy accept;
+          oifname "eth0" ip saddr 10.{{octet}}.1.0/24 ip daddr 10.{{octet}}.1.20 \
+            tcp dport {{web}} snat to ____________
+        }
+      }
+solution: |
+  On r1, write /lab/publish.nft:
+
+    table ip nat {
+      chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        ip daddr 198.51.100.1 tcp dport {{pub}} counter dnat to 10.{{octet}}.1.20:{{web}}
+      }
+
+      chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname "eth0" ip saddr 10.{{octet}}.1.0/24 ip daddr 10.{{octet}}.1.20 \
+          tcp dport {{web}} counter snat to 10.{{octet}}.1.1
+      }
+    }
+
+  Load and test:
+
+    nft -c -f /lab/publish.nft
+    nft -f /lab/publish.nft
+
+    n out ; curl -m5 http://198.51.100.1:{{pub}}/     # web
+    n cli ; curl -m5 http://198.51.100.1:{{pub}}/     # web
+
+  The first rule is the publication. It matches the public address and the
+  public port and rewrites the destination to the internal server. Because it
+  names the port, port 2222 is not published.
+
+  The second rule is the hairpin. It fires only when the request arrived from
+  the inside network and is leaving by the inside interface toward the server,
+  which is the exact definition of a hairpinned request. It rewrites the source
+  to the router, so the server replies to the router and the router undoes both
+  translations.
+
+  Proof, on r1 after a request from cli:
+
+    conntrack -L -p tcp --dport {{web}}
+
+    src=10.{{octet}}.1.30 dst=198.51.100.1 sport=... dport={{pub}}
+    src=10.{{octet}}.1.20 dst=10.{{octet}}.1.1 sport={{web}} dport=...
+
+  Both translations in one line: the reply comes from the internal server, and
+  it is expected back at the router.
+explain: |
+  A port forward is two independent problems wearing one name. From outside, the
+  reply already has to cross the router, so rewriting the destination is enough.
+  From inside, the client and the server are neighbours, so the reply never comes
+  near the router and the client receives an answer from an address it never
+  wrote to. Its TCP stack answers that with a reset, which is why the symptom is
+  an instant failure rather than a timeout.
+
+  Rewriting the source of hairpinned requests forces the reply back through the
+  router so that conntrack can undo the translation. The price is that the
+  server's log shows the router for every internal request, which is why the
+  other common answer to this problem is split-horizon DNS: give inside clients
+  the internal address and never hairpin at all.

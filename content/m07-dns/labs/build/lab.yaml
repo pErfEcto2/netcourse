@@ -1,0 +1,111 @@
+id: m07.lab.build
+kind: build
+title: Split horizon without a leak
+difficulty: 4
+timebox_s: 2100
+entry: dns
+tags: [dns, bind, views, split-horizon]
+seed_vars:
+  octet: octet
+  zone: "choice:acme|globex|initech|hooli|umbrella|contoso"
+  host: "choice:www|shop|portal|mail"
+  secret: "choice:vpn|backup|admin|jenkins"
+  last: "int:40-79"
+  last2: "int:80-119"
+prompt: |
+  One server, two faces.
+
+      lan1 10.{{octet}}.4.10 ---- eth0 [ dns ] eth1 ---- 198.51.100.10 wan1
+                          10.{{octet}}.4.53      198.51.100.53
+
+  Split horizon is how a company keeps internal addresses internal while
+  publishing the same names to the world, and most corporate zones run this
+  way. Getting the view order or the ACL wrong leaks the internal map, which
+  is a security finding, not a cosmetic bug.
+
+  dns must be the authoritative server for {{zone}}.internal and must answer
+  differently depending on who is asking. /lab/named.conf holds an options block
+  and nothing else. The zone files do not exist yet. Write them.
+
+  Internal clients, meaning anything in 10.{{octet}}.4.0/24:
+      {{host}}.{{zone}}.internal    ->  10.{{octet}}.4.{{last}}
+      {{secret}}.{{zone}}.internal  ->  10.{{octet}}.4.{{last2}}
+
+  External clients, meaning anything in 198.51.100.0/24:
+      {{host}}.{{zone}}.internal    ->  203.0.113.{{last}}
+      {{secret}}.{{zone}}.internal  ->  must not exist. No address, no hint that
+                                        the name was ever configured.
+
+  Both faces, without exception:
+      any name outside {{zone}}.internal  ->  REFUSED
+
+  That last line is not decoration. A server that resolves the rest of the
+  internet for whoever asks is an open resolver, and it will be used to amplify
+  attacks at somebody else. REFUSED is the correct answer here, not a fault.
+
+  Start the server with:  named -c /lab/named.conf
+  Reload it after an edit with:  kill -HUP $(cat /lab/named.pid)
+  If it will not start, run it in the foreground to see why:  named -c /lab/named.conf -g
+hints:
+  - "One zone name, two different sets of data, chosen by the source address of the query. The server needs two separate copies of the zone and a rule that decides which copy a client sees."
+  - "BIND calls this a view. Each view holds its own copy of the zone and its own zone file, and `match-clients` decides which view a query lands in. Views are tried in order and the first match wins, so the catch-all goes last. Recursion is controlled separately, in options."
+  - "Two view blocks in /lab/named.conf. The first matches 10.{{octet}}.4.0/24 and loads the internal zone file. The second matches any and loads the external one. Put `recursion no;` in options, and remember that once you use views, every zone must live inside one."
+solution: |
+  /lab/named.conf:
+
+    options {
+        directory "/lab";
+        pid-file "/lab/named.pid";
+        listen-on { any; };
+        listen-on-v6 { none; };
+        recursion no;
+        dnssec-validation no;
+    };
+    controls { };
+
+    view "internal" {
+        match-clients { 10.{{octet}}.4.0/24; localhost; };
+        allow-query { any; };
+        zone "{{zone}}.internal" { type primary; file "/lab/db.inside"; };
+    };
+
+    view "external" {
+        match-clients { any; };
+        allow-query { any; };
+        zone "{{zone}}.internal" { type primary; file "/lab/db.outside"; };
+    };
+
+  /lab/db.inside:
+
+    $TTL 60
+    @        IN SOA ns.{{zone}}.internal. hostmaster.{{zone}}.internal. (
+                    2026010101 3600 600 604800 60 )
+    @        IN NS  ns.{{zone}}.internal.
+    ns       IN A   10.{{octet}}.4.53
+    {{host}} IN A   10.{{octet}}.4.{{last}}
+    {{secret}} IN A 10.{{octet}}.4.{{last2}}
+
+  /lab/db.outside: the same SOA and NS, then
+
+    ns       IN A   198.51.100.53
+    {{host}} IN A   203.0.113.{{last}}
+
+  and no {{secret}} record at all.
+
+  Verify from both sides:
+
+    lan1:  dig @10.{{octet}}.4.53 {{host}}.{{zone}}.internal A     # 10.{{octet}}.4.{{last}}, aa
+    lan1:  dig @10.{{octet}}.4.53 {{secret}}.{{zone}}.internal A   # 10.{{octet}}.4.{{last2}}
+    wan1:  dig @198.51.100.53 {{host}}.{{zone}}.internal A         # 203.0.113.{{last}}
+    wan1:  dig @198.51.100.53 {{secret}}.{{zone}}.internal A       # NXDOMAIN
+    wan1:  dig @198.51.100.53 example.net A                        # REFUSED
+explain: |
+  Two mistakes cost people their weekend here. The first is leaving the internal
+  view's data reachable from outside, usually by matching on the interface the
+  query arrived on rather than on the source address, or by putting the catch-all
+  view first. The second is turning recursion on so that "DNS works for everybody", which
+  converts an authoritative server into an open resolver.
+
+  Keep the roles apart. An authoritative server publishes your data and refuses
+  everything else. A resolver fetches other people's data for your staff and
+  should not be reachable from outside at all.

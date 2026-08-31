@@ -19,6 +19,11 @@ prompt: |
   {{host}}.lab.internal. Both nodes resolve that name from /etc/hosts. The
   certificate it serves was made in a hurry and no client trusts it.
 
+  This is the standard job for TLS on an internal service: no public CA will
+  issue for a .internal name, so you become the CA and the clients have to be
+  told to trust you. The same steps, in the same order, put HTTPS on any
+  internal tool.
+
   Useful paths on web:
     /lab/nginx.conf          the config nginx is running
     /lab/srv/fullchain.crt   the certificate chain nginx serves

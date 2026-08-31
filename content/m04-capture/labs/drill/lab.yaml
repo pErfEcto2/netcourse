@@ -14,6 +14,9 @@ prompt: |
   The nightly batch client on h1 pushes a file to h2 and then pulls a report
   back. It used to take three seconds. Tonight it does not finish.
 
+  Batch jobs are where network faults hide, because nobody is watching while
+  they run and the log says only "slow".
+
       h1 ---- eth0 [ r1 ] eth1 ---- h2
       10.{{octet}}.1.10   10.{{octet}}.2.1   10.{{octet}}.2.10
 

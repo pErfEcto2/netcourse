@@ -1,0 +1,14 @@
+nodes:
+  dns: {}
+  lan1: {}
+  wan1: {}
+segments:
+  inside:
+    members:
+      dns: "10.{{octet}}.4.53/24"
+      lan1: "10.{{octet}}.4.10/24"
+  outside:
+    members:
+      dns: "198.51.100.53/24"
+      wan1: "198.51.100.10/24"
+entry: dns

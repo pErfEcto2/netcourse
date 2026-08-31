@@ -5,12 +5,13 @@ state/
 # Not published, by choice. `uv sync` will resolve fresh from pyproject.toml.
 uv.lock
 
-# Environments and caches
+# Environments and caches. /dist and /build are anchored to the repo root on
+# purpose: an unanchored build/ also swallows content/*/labs/build/.
 .venv/
 __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
-dist/
-build/
+/dist/
+/build/
 *.egg-info/

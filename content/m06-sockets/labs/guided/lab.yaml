@@ -16,6 +16,10 @@ prompt: |
 
       cli 10.{{octet}}.6.10 ----- 10.{{octet}}.6.20 srv
 
+  These states are the vocabulary of every socket investigation you will run
+  on a real server, and producing each one once beats memorising the state
+  diagram.
+
   Every step below leaves a socket in a state you can see with `ss`. Produce the
   state, then read it back. Two helper programs are already in /lab on both nodes:
 

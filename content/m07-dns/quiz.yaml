@@ -30,8 +30,13 @@
     Confirm it in one line:
       grep app.corp.internal /etc/hosts
   explain: >-
-    Run both commands every time. When they disagree, the difference itself is
-    the diagnosis, and it is nearly always /etc/hosts or a search domain.
+    getent walks nsswitch, so it sees /etc/hosts first; dig speaks DNS only and
+    never reads that file, which produces exactly this asymmetry. getent does
+    not cache (that would be nscd, rarely running), and both commands here ask
+    the same resolver, so a and c explain nothing. An AAAA-only record would
+    have shown an IPv6 address in the getent output, and this one shows
+    10.4.7.31. When the two disagree, the difference itself is the diagnosis,
+    and it is nearly always /etc/hosts or a search domain.
 
 - id: m07.q02
   type: mcq
@@ -63,9 +68,12 @@
       SERVFAIL   failure. It tried and could not.
       NXDOMAIN   success. It worked, and there is nothing there.
   explain: >-
+    REFUSED is returned before any lookup happens, so it can say nothing about
+    zone data (a) or the delegation chain (d): faults there produce SERVFAIL or
+    NXDOMAIN instead. Choice b describes SERVFAIL, the tried-and-failed answer.
     Getting REFUSED from your own resolver usually means the client is on a
-    network the resolver does not serve, which is a one-line ACL fix and not a
-    DNS problem at all.
+    network the resolver's ACL does not serve, which is a one-line fix and not
+    a data problem at all.
 
 - id: m07.q03
   type: fill
@@ -96,8 +104,10 @@
       +trace   walk the delegation from the root yourself, one referral at a time
       +tcp     force TCP, to test large answers or a path that blocks UDP 53
   explain: >-
-    This is how you prove a cache is holding stale data without warming it in the
-    same breath, which is the trap with a plain dig.
+    +norecurse clears the rd bit, so the server answers from what it already
+    holds or returns nothing. A plain dig makes the resolver go and fetch, so
+    the act of checking fills the cache and destroys the evidence. This is how
+    you prove a cache holds stale data without warming it in the same breath.
 
 - id: m07.q04
   type: mcq
@@ -137,9 +147,12 @@
     Prove it every time with two queries: if the authoritative server answers and
     the resolver does not, the resolver is holding something, not missing something.
   explain: >-
-    Nothing in DNS propagates. Records expire from caches and are fetched again.
-    "It has not propagated" almost always means "a cache still holds the old
-    answer, including the answer that it did not exist".
+    The resolver cached the NXDOMAIN it learned before your change, and that
+    negative answer lives for the last SOA field, not for your new record's TTL
+    of 60, so a is out. Nothing in DNS propagates, records expire and get
+    fetched again, so c names a mechanism that does not exist. A DNSSEC failure
+    would return SERVFAIL, not a clean NXDOMAIN (d). Flush the resolver cache
+    or wait out the negative TTL.
 
 - id: m07.q05
   type: order_steps
@@ -170,9 +183,12 @@
     Each step moves the test point one stage outwards. The first step whose
     answer changes is the stage that owns the fault.
   explain: >-
-    Steps 3 and 4 together are the sharpest pair in DNS work. The origin answering
-    while the resolver does not means caching or policy. Neither answering means
-    the zone.
+    The order moves the test point outwards from the application, one stage per
+    command, so the first answer that changes names the broken stage. Starting
+    at the authoritative server also works but wastes commands, because most
+    faults live on the client or the resolver. Steps 3 and 4 together are the
+    sharpest pair in DNS work: the origin answering while the resolver does not
+    means caching or policy, and neither answering means the zone.
 
 - id: m07.q06
   type: predict_output
@@ -205,9 +221,12 @@
       dig corp.internal NS +short
       dig @ns1.corp.internal www.corp.internal A     # this one should show aa
   explain: >-
-    aa is how you tell an answer from the origin apart from an answer from a
-    cache, which is the difference between "the zone is wrong" and "a cache is
-    stale".
+    aa is the only flag that speaks about authority, and it is absent. ra says
+    the server offers recursion and rd echoes that you asked for it; a
+    recursive resolver sets both while answering from cache, so their presence
+    proves nothing about the origin. aa is how you tell an answer from the
+    origin apart from an answer from a cache, which is the difference between
+    "the zone is wrong" and "a cache is stale".
 
 - id: m07.q07
   type: mcq
@@ -241,9 +260,14 @@
     and answer REFUSED for anything outside its own zones. That refusal is the
     correct behaviour, not a fault.
   explain: >-
-    Separating the authoritative role from the recursive role is the first rule of
-    running DNS. One serves your data to the world. The other serves the world's
-    data to your staff. They should not be the same process.
+    The server now resolves any name for any source address, and because UDP
+    sources are trivially forged and answers are larger than queries, it is an
+    amplifier aimed at whoever an attacker names. Caching adds nothing for a
+    zone the server already holds (a), and views make a split horizon, not
+    recursion (d). Separating the authoritative role from the recursive role is
+    the first rule of running DNS: one serves your data to the world, the other
+    serves the world's data to your staff, and they should not be the same
+    process.
 
 - id: m07.q08
   type: numeric
@@ -278,8 +302,12 @@
       T plus 5min    verify through a resolver
       T plus 1h      raise the TTL back up
   explain: >-
-    The window is set by the old TTL, not the new one. This is the arithmetic that
-    turns a scary migration into a boring one.
+    A cache that fetched the record one second before you published the change
+    keeps it for the full 86400 seconds, so only after 24 hours does every
+    cache hold the short TTL. The tempting wrong answer is one new TTL, 300
+    seconds, but the new value only governs caches that have already refetched.
+    The window is set by the old TTL, not the new one, and this arithmetic is
+    what turns a scary migration into a boring one.
 
 - id: m07.q09
   type: mcq
@@ -315,8 +343,13 @@
     Had the resolver said NXDOMAIN while the origin answered, the diagnosis would
     be a cached negative instead.
   explain: >-
-    This pair of queries, resolver then origin, is the fastest way to split DNS
-    faults in two. Everything after it is detail.
+    The aa answer from ns1 proves the zone data is fine (a) and the name
+    exists, so c is out as well: SERVFAIL is not how a resolver reports
+    nonexistence. The client did reach the resolver and got an answer, just a
+    failing one, so d does not fit. SERVFAIL means the resolver's own attempt
+    failed, which places the fault between resolver and origin: reachability,
+    delegation, DNSSEC or a dead forwarder. This pair of queries, resolver then
+    origin, is the fastest way to split DNS faults in two.
 
 - id: m07.q10
   type: fill
@@ -348,5 +381,9 @@
     different question from a plain dig: not "what does my resolver think" but
     "what does the public delegation actually say right now".
   explain: >-
-    Use +trace to find where a chain breaks and +norecurse to find what a cache is
-    holding. They answer opposite questions and neither substitutes for the other.
+    +trace does the recursion itself, starting at the root and printing each
+    referral, so the hop where the answers stop making sense is the broken
+    delegation. It bypasses your resolver and its cache entirely, which is the
+    point: it shows what the public delegation says, not what a cache thinks.
+    Use +trace to find where a chain breaks and +norecurse to find what a cache
+    is holding; they answer opposite questions.

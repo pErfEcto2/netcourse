@@ -7,6 +7,21 @@ VLAN 10 leaves only on ports that belong to VLAN 10. Nothing at layer 3 is
 involved, so two hosts can sit in the same IP subnet, on the same switch, and
 still never hear each other.
 
+That failure has a precise shape, worth knowing before the labs. The first
+thing a host does for an on-link destination is ARP, ARP is broadcast, and
+broadcast stops at the VLAN boundary, so the ping dies before a single IP
+packet is sent:
+
+    $ ping -c1 10.7.10.12
+    From 10.7.10.11 icmp_seq=1 Destination Host Unreachable
+    $ ip neigh show 10.7.10.12
+    10.7.10.12 dev eth0 FAILED
+
+Drop one misconception now: a VLAN is not a subnet. The switch reads the tag
+and nothing above it. Convention pairs one subnet with one VLAN because
+crossing VLANs then needs a router, but nothing enforces the pairing, and
+every mismatch between the two maps is a place for a fault to hide.
+
 ## The tag is four bytes after the source MAC
 
 When a frame has to cross a cable shared by several VLANs, the switch has to say
@@ -40,10 +55,13 @@ receives plain untagged Ethernet.
 
 A trunk port carries several VLANs and keeps the tag on, so the device at the
 other end can tell them apart. That device is usually another switch, a router
-on a stick, or a Linux box running many networks over one NIC.
+on a stick, or a Linux box running many networks over one NIC. The trunk is
+why VLANs scale: without the tag, every VLAN would need its own cable and its
+own port at both ends, and adding a network would mean pulling cable.
 
-A trunk normally also has a native VLAN: one id that is carried untagged. Its
-existence is the trap. Anything that arrives untagged on the trunk silently
+A trunk normally also has a native VLAN: one id that is carried untagged. It
+exists for devices that must talk before they can tag, a PXE ROM or a bare
+management port, and its existence is the trap. Anything that arrives untagged on the trunk silently
 becomes native VLAN traffic, and the two ends have to agree on which id that is.
 Disagree and traffic changes VLAN as it crosses the link, with nothing logged.
 The native VLAN is also what makes double tagging work: an attacker on an access
@@ -81,7 +99,9 @@ A VLAN-aware bridge is the switch:
 
 Without `vlan_filtering 1` the bridge ignores tags entirely and forwards
 everything everywhere, so a bridge built without it looks like it works and
-provides no separation at all. Each enslaved port starts as an untagged member of
+provides no separation at all. The default is 0 for compatibility with the
+plain bridges deployed everywhere, which is exactly why this false pass is so
+easy to ship. Each enslaved port starts as an untagged member of
 VLAN 1, which is why the `del vid 1` line matters: leave it in and you have a
 port that is still reachable on VLAN 1, and if you also forgot the `pvid`
 keyword, untagged traffic from the host lands in VLAN 1 instead of the VLAN you
@@ -90,7 +110,19 @@ port needs both. A trunk port needs neither:
 
     bridge vlan add dev eth2 vid 10
     bridge vlan add dev eth2 vid 20
-    bridge vlan show
+
+`bridge vlan show` prints one block per port and is the readback for all of it:
+
+    port              vlan-id
+    eth0              10 PVID Egress Untagged
+    eth1              20 PVID Egress Untagged
+    eth2              10
+                      20
+
+Read it as a checklist. An access port shows one id carrying both flags, a
+trunk shows bare ids, and any port still listing 1 is a leak. Three of the
+five faults in this module's drill are visible on this one screen; the other
+two live on the host at the far end of the trunk.
 
 ## Reading it on the wire
 

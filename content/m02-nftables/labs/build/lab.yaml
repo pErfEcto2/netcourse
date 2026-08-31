@@ -1,0 +1,105 @@
+id: m02.lab.build
+kind: build
+title: Three zones, one ruleset
+difficulty: 4
+timebox_s: 2400
+entry: fw
+tags: [nftables, zones, stateful]
+seed_vars:
+  octet: octet
+  web: "port:8000-8999"
+prompt: |
+  fw routes between three zones. Forwarding is already on and every zone can
+  reach every other zone right now, because there is no ruleset at all.
+  This is a perimeter firewall in miniature. The trust, dmz and wan split is
+  the standard shape for any site that hosts a public service, and the ruleset
+  you write here scales to it by adding rules, not structure.
+
+      trust  t1 10.{{octet}}.1.10 --- eth0 [ fw ] eth2 --- w1 10.{{octet}}.3.10  wan
+                                            |
+                                           eth1
+                                            |
+      dmz    d1 10.{{octet}}.2.10 ----------+
+
+  Services already running:
+      d1  TCP {{web}}   the dmz web service
+      d1  TCP 2222      the dmz admin port
+      t1  TCP 3333      an internal tool
+      w1  TCP 9999      something out on the internet
+
+  Write one ruleset on fw that gives you exactly this, and nothing more:
+
+    1. trust may open connections to dmz on TCP {{web}} only. Port 2222 in the
+       dmz must not answer trust.
+    2. dmz may not open anything toward trust. Not TCP, not ping.
+    3. trust and dmz may both open connections to wan.
+    4. wan may not open connections into trust or dmz.
+    5. Every filter base chain you create carries `policy drop`. No chain may
+       use `policy accept`.
+    6. No rule may accept without matching on something. A bare `accept` is a
+       failure even if every other requirement passes.
+
+  Write it as a file and load it with `nft -f`. There is no step list this time.
+hints:
+  - "Return traffic is not a separate permission. Decide once how a firewall recognises a packet that belongs to a flow it already allowed, put that decision at the top, and then write one line per new connection you want to permit."
+  - "You need one base chain on the hook that transit traffic uses, with a drop policy. Match the zones by incoming and outgoing interface name, add the conntrack state expression above them, and put a counter on each rule so you can prove which one fired."
+  - |
+    Fill in the blanks, load with nft -f, then reproduce each flow and read the counters:
+
+      table inet zones {
+        chain forward {
+          type filter hook ______ priority filter; policy ______ ;
+          ct state invalid drop
+          ct state ______,______ counter accept
+          iifname "eth0" oifname "eth1" tcp dport {{web}} counter accept
+          iifname "____" oifname "____" counter accept    # trust to wan
+          iifname "____" oifname "____" counter accept    # dmz to wan
+        }
+      }
+solution: |
+  On fw, write /lab/zones.nft:
+
+    flush ruleset
+
+    table inet zones {
+      chain forward {
+        type filter hook forward priority filter; policy drop;
+        ct state invalid drop
+        ct state established,related counter accept
+        iifname "eth0" oifname "eth1" tcp dport {{web}} ct state new counter accept
+        iifname "eth0" oifname "eth2" ct state new counter accept
+        iifname "eth1" oifname "eth2" ct state new counter accept
+      }
+
+      chain input {
+        type filter hook input priority filter; policy drop;
+        iif "lo" accept
+        ct state established,related accept
+      }
+    }
+
+  Then:
+
+    nft -c -f /lab/zones.nft
+    nft -f /lab/zones.nft
+
+  Read it back the way the requirements are written:
+
+    trust to dmz http      one rule, port {{web}}, eth0 to eth1
+    dmz to trust           no rule at all, so the policy drops it
+    egress                 two rules, eth0 to eth2 and eth1 to eth2
+    replies                one ct state rule above all of them
+
+  Prove each line by making the traffic happen and reading the counters:
+
+    nft list ruleset
+explain: |
+  There is no rule anywhere that says "dmz may not reach trust". That is the
+  point of a drop policy: you do not write the denials, you write the four things
+  you allow and everything else is already denied.
+
+  The interface pair is what makes a zone. `iifname "eth0" oifname "eth1"` is the
+  trust-to-dmz direction and only that direction, so the reply path is not
+  covered by it. The reply is covered by the ct state rule, once, for every flow
+  in the ruleset. Take that rule out and all four permitted flows break at the
+  same moment, which is a useful signature to recognise.

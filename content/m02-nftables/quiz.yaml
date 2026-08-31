@@ -27,8 +27,13 @@
     Or keep `ip` and add a parallel `table ip6 fw` with the same policy. One table
     in the inet family is less to keep in step.
   explain: >-
-    An unfiltered IPv6 path next to a locked-down IPv4 path is a common finding in
-    a first audit, and the box looks correct until someone tests it over IPv6.
+    A table's family decides which packets its hooks are registered for, and `ip`
+    registers for IPv4 only, so the IPv6 packet never enters the chain and the
+    policy never applies. `policy drop` covers every packet that reaches the end
+    of the chain, not just new connections, and nftables filters IPv6 natively
+    through `ip6` or `inet`, no shim required. An unfiltered IPv6 path next to a
+    locked-down IPv4 path is a common finding in a first audit, and the box looks
+    correct until someone tests it over IPv6.
 
 - id: m02.q02
   type: fill
@@ -73,8 +78,12 @@
     The reply to an outbound request arrives on the input hook. Without this rule
     it hits the drop policy, so the connection never completes.
   explain: >-
-    This one rule is the whole of stateful filtering. Every rule below it only has
-    to decide which new connections you permit.
+    This one rule is the whole of stateful filtering. SSH keeps working without it
+    because every inbound packet of that flow arrives with dport 22 and matches
+    the accept rule anyway. The reply to an outbound curl arrives addressed to an
+    ephemeral port, matches nothing, and hits the drop policy, which is why only
+    the host's own connections hang. Every rule below the ct rule only has to
+    decide which new connections you permit.
 
 - id: m02.q03
   type: mcq
@@ -105,9 +114,14 @@
 
     Find it with:  nft list ruleset -a | grep -A2 'hook forward'
   explain: >-
-    This is the shape of the fight between a hand-written ruleset and a chain
-    installed by something else, which is why Docker gives you DOCKER-USER to put
-    your rules in rather than expecting you to outrank its own chains.
+    Base chains on one hook run in ascending priority order, so -150 runs first;
+    lower means earlier, not less important, which kills a. A drop verdict ends
+    the packet, so there is no later chain to overturn it, which kills c. And two
+    base chains on one hook are perfectly legal, which is exactly why the leftover
+    loads without complaint. This is the shape of the fight between a hand-written
+    ruleset and a chain installed by something else, which is why Docker gives you
+    DOCKER-USER to put your rules in rather than expecting you to outrank its own
+    chains.
 
 - id: m02.q04
   type: order_steps
@@ -141,7 +155,11 @@
     start adding accept rules. There is no such window with a file load.
   explain: >-
     Atomic replacement is the reason a file is the unit of change in nftables.
-    Either the whole policy lands or none of it does.
+    Either the whole policy lands or none of it does. `-c` catches a syntax error
+    while nothing has been touched yet, and the final read-back proves the SSH
+    rule not only loaded but matched your own live session, because its counter
+    moved. The lockout happens to people who set policy drop as a separate typed
+    command, before the accept rules exist.
 
 - id: m02.q05
   type: predict_output
@@ -181,8 +199,12 @@
 
     Proof: reproduce the traffic, then `nft list ruleset` and read the counters.
   explain: >-
-    A rule with a zero counter is a rule that is not doing what you think. Reading
-    counters after reproducing the traffic answers ordering questions in seconds.
+    Rules run top to bottom and the first verdict ends evaluation. Both rules
+    match this packet, the drop sits higher, so the drop counter moves and the
+    accept below it never sees a byte. `counter` itself does not stop the packet;
+    the `drop` after it does. A rule with a zero counter is a rule that is not
+    doing what you think, and reading counters after reproducing the traffic
+    answers ordering questions in seconds.
 
 - id: m02.q06
   type: mcq
@@ -214,7 +236,11 @@
     The zero counter is the evidence. A rule that never matches anything is
     either in the wrong chain or below a rule that already caught the traffic.
   explain: >-
-    This is the most common wrong-chain fault, and it is silent. Nothing errors,
+    Traffic crossing from one interface to another takes the forward branch after
+    the routing decision, so an input rule never sees it. The zero counter is the
+    evidence, not the fault: the counter statement is present and counting, there
+    is simply nothing to count. Hook order and table family play no part here.
+    This is the most common wrong-chain fault, and it is silent: nothing errors,
     nothing logs, and the rule is never consulted.
 
 - id: m02.q07
@@ -261,7 +287,10 @@
     rewriting the destination changes where the packet is routed. SNAT runs at
     +100, after the routing decision has picked the outgoing interface.
   explain: >-
-    Write these as names, not numbers. `priority dstnat` says what you meant, and
+    The sign is the memory aid. Destination rewriting must run before the routing
+    decision, so dstnat sits below filter at -100; source rewriting needs the
+    outgoing interface the decision picked, so srcnat sits above it at +100.
+    Write these as names, not numbers: `priority dstnat` says what you meant, and
     it stays correct if you later read it back on a different distribution.
 
 - id: m02.q08
@@ -307,7 +336,11 @@
   explain: >-
     An anonymous set is fine when the values are part of the policy, such as
     `tcp dport { 22, 80, 443 }`. Use a named set the moment the values change on
-    a different schedule from the rules.
+    a different schedule from the rules: `nft add element` edits membership
+    without touching the rule or interrupting traffic, and lookup is a hash or
+    tree, so 400 elements cost the same as 4. Four hundred separate rules mean a
+    linear walk per packet and a full reload per change, and a chain per prefix
+    is the same thing with more typing.
 
 - id: m02.q09
   type: fill
@@ -341,7 +374,9 @@
     no IPv6 policy at all.
   explain: >-
     On a current distribution `iptables` is a front end that writes nftables rules
-    through a shim, so both tools show you the same kernel state. Read the old
+    through a shim, so both tools show you the same kernel state.
+    `iptables-translate` prints the nftables equivalent and applies nothing, which
+    makes it safe to run on a live box while you read a runbook. Read the old
     rules, translate them once, and keep the result in one file.
 
 - id: m02.q10
@@ -377,4 +412,7 @@
   explain: >-
     Counters tell you which rules matched. Trace tells you the order they matched
     in and what happened at the end, which is what you need when several rules
-    could explain the same drop.
+    could explain the same drop. `nft list ruleset -a` shows state, not events;
+    tcpdump sees the wire before and after the ruleset, never inside it; and log
+    on ninety rules floods the kernel log while still losing the per-packet
+    ordering.

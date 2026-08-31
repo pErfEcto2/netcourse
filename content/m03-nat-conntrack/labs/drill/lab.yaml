@@ -29,6 +29,10 @@ prompt: |
 
   web also has an admin port on 2222 which must stay unpublished.
 
+  This is the on-call shape of NAT work: nobody hands you a fresh router, you
+  inherit one after a change, and the pattern of what still works is worth more
+  than any single rule you could read.
+
   Start by finding out which of the three is broken, because that alone narrows
   the fault to one or two candidates. Then use conntrack to decide whether the
   translation happened at all, and the rule counters to decide what happened to

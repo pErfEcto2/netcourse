@@ -7,12 +7,18 @@ with nothing useful in its log. SSH connects and then hangs on the banner. HTTPS
 completes the handshake and hangs on the first big response. Ping is fine
 throughout, because ping is small.
 
+The reflex "ping works, so the network is fine" is exactly wrong here. A
+default ping proves reachability at 84 bytes and says nothing about 1500.
+
 When you see that shape, stop reading application logs. This is MTU.
 
 ## The arithmetic
 
 The MTU of a link is the largest IP packet it will carry, headers included. On
-ethernet it is 1500. Everything else is derived:
+ethernet it is 1500. Note what it counts: the IP packet, not the frame. The
+14-byte ethernet header sits outside it, a full frame on the wire is 1514
+bytes, and 14 never appears anywhere in this arithmetic. Everything else is
+derived:
 
     MSS  = MTU - 20 (IPv4) - 20 (TCP)          1500 -> 1460
     ping -s N sends N + 8 (ICMP) + 20 (IPv4)   1472 -> 1500 exactly
@@ -32,9 +38,28 @@ Bisect until one size works and the next fails. Add 28 and you have the path
 MTU. The command also tells you which hop is the constriction, because the error
 comes from that router's address.
 
+`tracepath` automates the same probe, per hop, and needs no root:
+
+    $ tracepath -n 10.20.2.10
+     1?: [LOCALHOST]                 pmtu 1500
+     1:  10.20.1.1           0.41ms
+     2:  10.20.1.1           0.38ms  pmtu 1400
+     2:  10.20.2.10          0.63ms  reached
+         Resume: pmtu 1400 hops 2 back 2
+
+The pmtu column drops at the hop that reported the narrower link. Use it as the
+first pass, and keep the manual bisection for paths where tracepath stalls,
+because it depends on the same ICMP the fault may be eating.
+
 ## Path MTU discovery, and how it dies
 
-Every Linux TCP connection sets DF on every packet. When a packet is too big for
+Every Linux TCP connection sets DF on every packet. It does that because IPv4
+fragmentation is a bad trade. Only the final receiver reassembles, and losing
+any one fragment loses the whole packet, so TCP resends the entire segment and
+it gets fragmented again: a small loss rate on the path is multiplied.
+Fragments after the first carry no TCP header either, so stateless filters and
+some NAT boxes drop them on sight. Probing the path and sending packets that
+already fit is cheaper in every case. When a packet is too big for
 the next link, the router drops it and returns ICMP type 3 code 4, destination
 unreachable, fragmentation needed, and the message carries the MTU of the link
 that could not take it. The sender reads that number, caches it against the
@@ -50,7 +75,9 @@ retransmitting the same oversized segment, which keeps being dropped, forever.
 Nothing is logged anywhere, no error is returned to the application, and the
 connection hangs. This is the PMTUD blackhole, and the reason it is common is
 that "block all ICMP" still gets written into firewall policies by people who
-have heard that ping is a security risk.
+have heard that ping is a security risk. IPv6 removes the safety net entirely:
+routers never fragment there, so ICMPv6 Packet Too Big is load-bearing, and a
+firewall that blanket-drops ICMPv6 breaks IPv6 outright rather than subtly.
 
 In a capture the blackhole is unmistakable. The handshake completes. Small
 segments cross. Then one full-size segment is sent, sent again, and again, with
@@ -92,6 +119,10 @@ correct when the link changes. If the constriction is further down the path and
 your router cannot see it, set the value explicitly instead:
 
     nft add rule inet clamp forward tcp flags syn tcp option maxseg size set 1360
+
+The constant is the smallest MTU on the path minus 40 bytes of IPv4 and TCP
+headers: a 1400-byte constriction gives 1360, and the number comes from the
+same ping bisection you already ran.
 
 Clamping only touches the SYN, so it costs nothing per packet afterwards, and
 because the MSS in a SYN is what the sender of that SYN is willing to receive,

@@ -1,0 +1,21 @@
+nodes:
+  h1: {}
+  r1:
+    sysctls: {net.ipv4.ip_forward: "1"}
+  p1:
+    sysctls: {net.ipv4.ip_forward: "1"}
+  h2: {}
+links:
+  - {a: h1, b: r1, a_ip: "10.{{octet}}.1.10/24", b_ip: "10.{{octet}}.1.1/24"}
+  - {a: r1, b: p1, a_ip: "10.{{octet}}.2.1/24", b_ip: "10.{{octet}}.2.2/24"}
+  - {a: p1, b: h2, a_ip: "10.{{octet}}.4.2/24", b_ip: "10.{{octet}}.4.10/24", mtu: "{{under}}"}
+routes:
+  h1:
+    - {to: "default", via: "10.{{octet}}.1.1"}
+  r1:
+    - {to: "10.{{octet}}.4.0/24", via: "10.{{octet}}.2.2"}
+  h2:
+    - {to: "10.{{octet}}.2.0/24", via: "10.{{octet}}.4.2"}
+  p1:
+    - {to: "10.{{octet}}.1.0/24", via: "10.{{octet}}.2.1"}
+entry: h1

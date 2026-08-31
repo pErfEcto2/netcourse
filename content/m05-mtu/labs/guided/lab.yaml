@@ -16,6 +16,9 @@ prompt: |
       10.{{octet}}.1.10   10.{{octet}}.2.1   10.{{octet}}.2.10
 
   Ping works. Large packets do not. Measure the path instead of guessing at it.
+  This is the same measurement you run in production to qualify a new circuit
+  or a VPN before users find the narrow link for you, and the number it yields
+  is the one you would later set on a tunnel or feed to an MSS clamp.
 
   Step 1. Find the largest -s value that reaches h2 with the Don't Fragment bit
           set. Write that number, alone, into /lab/maxsize.txt.

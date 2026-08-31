@@ -1,0 +1,87 @@
+id: m05.lab.build
+kind: build
+title: Size the tunnel to the path
+difficulty: 4
+timebox_s: 2400
+entry: h1
+tags: [mtu, gre, tunnel, capture]
+seed_vars:
+  octet: octet
+  under: "choice:1400|1420|1440|1460"
+prompt: |
+  A GRE tunnel already runs from your edge router r1 to the remote server h2,
+  across a provider network you do not control.
+
+      h1 --- [ r1 ] === [ p1 ] === h2
+                    underlay        provider link
+      h1   10.{{octet}}.1.10        r1 eth1  10.{{octet}}.2.1
+      p1   10.{{octet}}.2.2 and 10.{{octet}}.4.2
+      h2   10.{{octet}}.4.10        tunnel   10.{{octet}}.9.1 <-> 10.{{octet}}.9.2
+
+  Small traffic through the tunnel works. Anything large stalls, and the
+  provider's monitoring complains about ICMP it has to generate for you.
+  Whoever built the tunnel took the interface MTU the kernel offered and never
+  measured the path underneath it.
+  That is the default state of most tunnels in the field, because the kernel's
+  number is a guess about the local link, not a measurement of the path.
+
+  Do the job properly:
+
+    1. Measure the real MTU of the underlay between the tunnel endpoints.
+    2. Set the correct MTU on gre1, on both ends. GRE costs 24 bytes.
+    3. Prove it. Put a capture of the underlay in /lab/tunnel.pcap that holds a
+       full-size tunnelled packet and no fragmentation-needed message at all.
+
+  The capture is the deliverable. "It feels faster" does not close a ticket; a
+  full-size frame crossing the provider link with no complaint does.
+
+  Constraints: h1 and the provider's links are not yours to change. Do not touch
+  any interface MTU other than the two tunnel interfaces, and do not use a value
+  smaller than the path allows. Being conservative here costs throughput on
+  every flow that crosses the tunnel.
+hints:
+  - "The tunnel carries your packets inside somebody else's packets. Whatever the outer path can hold, minus what the wrapper costs, is what the inner interface may claim. Both numbers have to be measured or known, not assumed."
+  - "Measure the underlay from r1 to the far endpoint's underlay address with ping -M do -s, and remember the 28 bytes ping adds. GRE's overhead is 20 bytes of outer IPv4 plus 4 bytes of GRE header. Set the result with ip link set gre1 mtu <n> on both endpoints, and capture the outer packets with tcpdump on the underlay interface, filtering on proto gre."
+  - "Bisect from r1: ping -M do -s 1472 10.{{octet}}.4.10 and narrow down. Underlay MTU is that size plus 28. Tunnel MTU is underlay minus 24. Then, while capturing on r1 eth1, send an inner ping from h1 sized so the outer packet is exactly the underlay MTU: ping -M do -s <tunnel mtu minus 28> 10.{{octet}}.9.2"
+solution: |
+  Measure the underlay from r1, endpoint to endpoint:
+
+    ping -M do -s 1472 -c1 10.{{octet}}.4.10
+    From 10.{{octet}}.2.2 icmp_seq=1 Frag needed and DF set (mtu = {{under}})
+
+  So the underlay carries {{under}} bytes, and GRE takes 24 of them:
+
+    {{under}} - 24 = the tunnel MTU
+
+  Set it on both endpoints, because each one sizes what it sends:
+
+    ip link set gre1 mtu $(( {{under}} - 24 ))     # on r1
+    ip link set gre1 mtu $(( {{under}} - 24 ))     # on h2
+
+  Now prove it on the wire. On r1:
+
+    tcpdump -ni eth1 -s0 -w /lab/tunnel.pcap 'proto gre or icmp'
+
+  and from h1, send an inner packet that fills the tunnel exactly:
+
+    ping -M do -s $(( {{under}} - 24 - 28 )) -c3 10.{{octet}}.9.2
+
+  Read it back:
+
+    tshark -r /lab/tunnel.pcap -Y 'ip.proto==47' -T fields -e ip.len | sort -u
+    {{under}}
+
+    tshark -r /lab/tunnel.pcap -Y 'icmp.type==3 && icmp.code==4' | wc -l
+    0
+
+  A full-size tunnelled packet crossed the provider link and nobody had to
+  complain about it. That is the whole proof.
+explain: |
+  The kernel gives a new tunnel device an MTU based on the local link, which is
+  a guess about a path it has never measured. Here that guess was 1476 and the
+  path was {{under}} minus 24, so every large packet had to be discovered the
+  hard way, one ICMP at a time, per destination, for ever.
+
+  Going too small is the other half of the mistake. 1200 also "works" and
+  quietly costs you throughput on every flow, because each packet now carries
+  proportionally more header. Measure, subtract the encapsulation, set that.

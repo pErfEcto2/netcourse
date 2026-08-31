@@ -11,7 +11,9 @@ seed_vars:
 prompt: |
   Four nodes. sw1 is going to be the switch. h1, h2 and h3 are already addressed
   and their cables are already in sw1, but sw1 has no bridge, so the three ports
-  are three unrelated interfaces and nothing reaches anything.
+  are three unrelated interfaces and nothing reaches anything. Every Linux box
+  that hosts containers runs the device you are about to build: docker0 is a
+  bridge exactly like this one.
 
       h1 .11 --- eth0 [ sw1 ] eth1 --- .12 h2
                         eth2

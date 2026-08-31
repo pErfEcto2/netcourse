@@ -20,6 +20,10 @@ prompt: |
 
   cli routes through r1 by default. srv listens on port {{port}}.
 
+  Dual-homed servers are common in real racks, one leg for production and one
+  for management or a second provider, and this fault family tends to arrive
+  the day someone adds the second link.
+
   This worked last week. Now a burst of {{load}} clients that all connect at the
   same moment loses connections, and there is nothing in any application log.
   Reproduce it:

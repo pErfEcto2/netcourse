@@ -11,7 +11,9 @@ seed_vars:
   vlan_b: "int:100-199"
   fault: "choice:trunk|pvid|vlan1|subif|mtu"
 prompt: |
-  This VLAN segment worked yesterday. Someone changed one thing.
+  This VLAN segment worked yesterday. Someone changed one thing. That is the
+  most common ticket shape there is, and the method that closes it is reading
+  state from the two tables, not trying repairs until a ping succeeds.
 
       h1  eth0 --- eth0 [ sw ] eth2 --- eth0  h3
       h2  eth0 --- eth1

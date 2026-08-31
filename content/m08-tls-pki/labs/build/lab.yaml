@@ -1,0 +1,147 @@
+id: m08.lab.build
+kind: build
+title: One address, two names, one of them mutual
+difficulty: 4
+timebox_s: 3600
+entry: h1
+tags: [tls, pki, sni, mtls, nginx]
+seed_vars:
+  octet: octet
+  port: "port:8000-8999"
+  host: "choice:acme|globex|initech|umbrella|hooli"
+prompt: |
+  Two nodes. Nothing is running yet.
+
+      h1 --------- srv
+      10.{{octet}}.1.10   10.{{octet}}.1.20
+
+  Both nodes already resolve these names to 10.{{octet}}.1.20:
+
+      www.{{host}}.lab.internal      public
+      admin.{{host}}.lab.internal    staff only
+
+  This is the pattern behind most admin planes in production: one address, a
+  public face and a staff face separated by SNI, and the staff face gated by
+  client certificates instead of passwords. Ingress controllers and reverse
+  proxies package the same two mechanisms you are about to wire by hand.
+
+  Build a private CA and serve both names from srv on port {{port}}, on the one
+  address, with a different certificate for each. Then lock the second one to
+  clients that hold a certificate from your CA.
+
+  Requirements:
+    1. A root CA at /lab/ca/root.key and /lab/ca/root.crt. Its extensions must
+       allow it to sign certificates.
+    2. A leaf for www.{{host}}.lab.internal and a separate leaf for
+       admin.{{host}}.lab.internal, each signed by that root, each carrying its
+       own name in a subjectAltName. Two different certificates, not one
+       certificate holding both names.
+    3. A client certificate at /lab/ca/client.crt with its key at
+       /lab/ca/client.key, signed by the same root, with an extendedKeyUsage of
+       clientAuth.
+    4. nginx on srv reading /lab/nginx.conf, listening on port {{port}}, choosing
+       the certificate by SNI. A client that sends no SNI must get the
+       www certificate.
+    5. admin.{{host}}.lab.internal requires a client certificate and verifies it
+       against your root. www.{{host}}.lab.internal must not require one.
+    6. h1 trusts your root system wide, so that
+
+         curl https://www.{{host}}.lab.internal:{{port}}/
+
+       returns 200 with no -k and no --cacert, and
+
+         curl --cert /lab/ca/client.crt --key /lab/ca/client.key \
+              https://admin.{{host}}.lab.internal:{{port}}/
+
+       returns 200 while the same request without those two options does not.
+
+  /lab/restart-nginx.sh on srv stops nginx, starts it again with /lab/nginx.conf
+  and waits until port {{port}} is listening. There is no systemd here.
+hints:
+  - "One socket has to answer for two names with two different identities, and it has to decide which identity to present before the client has sent any application data. So the deciding name travels inside the handshake. The second service then reverses the question and asks the caller to prove who it is, which needs an authority the server chooses."
+  - "Build the CA with `openssl req -x509` and each leaf with `openssl req -new` then `openssl x509 -req -CA -CAkey -extfile`. The extension file carries basicConstraints, keyUsage, extendedKeyUsage and subjectAltName. In nginx, write two `server` blocks with the same `listen` and different `server_name`, each with its own `ssl_certificate` and `ssl_certificate_key`. The block that needs callers to identify themselves adds `ssl_client_certificate` and `ssl_verify_client`. Mark the public block `default_server` so a client with no SNI lands there. On h1 use `update-ca-certificates`."
+  - "Two leaves, two ext files: subjectAltName=DNS:www.{{host}}.lab.internal in one, subjectAltName=DNS:admin.{{host}}.lab.internal in the other, extendedKeyUsage=serverAuth in both. The client ext file uses extendedKeyUsage=clientAuth. In /lab/nginx.conf both server blocks say `listen {{port}} ssl;` and only the admin block adds `ssl_client_certificate /lab/ca/root.crt;` with `ssl_verify_client on;`. Restart with /lab/restart-nginx.sh, then test each name from h1 in turn."
+solution: |
+  On srv, build the CA and three certificates:
+
+    mkdir -p /lab/ca && cd /lab/ca
+
+    openssl req -x509 -newkey rsa:2048 -noenc -keyout root.key -out root.crt \
+      -days 3650 -subj "/CN={{host}} Lab Root CA/O=netcourse" \
+      -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+      -addext "keyUsage=critical,keyCertSign,cRLSign"
+
+    issue() {   # $1 = short name, $2 = full DNS name, $3 = serverAuth|clientAuth
+      openssl req -new -newkey rsa:2048 -noenc -keyout "$1.key" -out "$1.csr" \
+        -subj "/CN=$2"
+      printf '%s\n' \
+        "basicConstraints = critical, CA:FALSE" \
+        "keyUsage = critical, digitalSignature, keyEncipherment" \
+        "extendedKeyUsage = $3" \
+        "subjectAltName = DNS:$2" > "$1.ext"
+      openssl x509 -req -in "$1.csr" -CA root.crt -CAkey root.key -CAcreateserial \
+        -days 397 -extfile "$1.ext" -out "$1.crt"
+    }
+
+    issue www    www.{{host}}.lab.internal   serverAuth
+    issue admin  admin.{{host}}.lab.internal serverAuth
+    issue client h1.{{host}}.lab.internal    clientAuth
+
+  Write /lab/nginx.conf:
+
+    worker_processes 1;
+    error_log /lab/nginx-error.log warn;
+    pid       /lab/nginx.pid;
+    events { worker_connections 64; }
+    http {
+      access_log off;
+      default_type text/plain;
+
+      server {
+        listen {{port}} ssl default_server;
+        server_name www.{{host}}.lab.internal;
+        ssl_certificate     /lab/ca/www.crt;
+        ssl_certificate_key /lab/ca/www.key;
+        location / { return 200 "public\n"; }
+      }
+
+      server {
+        listen {{port}} ssl;
+        server_name admin.{{host}}.lab.internal;
+        ssl_certificate     /lab/ca/admin.crt;
+        ssl_certificate_key /lab/ca/admin.key;
+        ssl_client_certificate /lab/ca/root.crt;
+        ssl_verify_client on;
+        location / { return 200 "staff\n"; }
+      }
+    }
+
+  Start it, then trust the root on h1:
+
+    /lab/restart-nginx.sh
+    # on h1
+    cp /lab/ca/root.crt /usr/local/share/ca-certificates/lab-root.crt
+    update-ca-certificates
+
+  Prove that SNI is what decides:
+
+    for s in www admin; do
+      openssl s_client -connect 10.{{octet}}.1.20:{{port}} \
+        -servername $s.{{host}}.lab.internal </dev/null 2>/dev/null \
+        | openssl x509 -noout -subject
+    done
+
+  Two different subjects come back from the same socket.
+explain: |
+  The certificate is chosen from the SNI value in the ClientHello, before any
+  HTTP header exists. That is why one address can serve any number of names, and
+  why a client that sends no SNI gets whatever the server calls its default. In
+  nginx the default is the first block on that listen address unless a block is
+  marked default_server, so the ordering of your file is part of the behaviour.
+
+  Client verification is per server block. The public name asks nobody for a
+  certificate and the admin name refuses anyone who cannot produce one from your
+  CA. ssl_client_certificate is the whole access policy in one line: every
+  certificate that chains to that file is admitted, so a CA you use for client
+  authentication should not be the same CA you hand out server certificates from
+  in a larger system.
